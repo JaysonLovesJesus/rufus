@@ -10,5 +10,5 @@
     "resolveJsonModule": true,
     "types": ["node"]
   },
-  "include": ["src", "examples", "test"]
+  "include": ["packages", "test"]
 }

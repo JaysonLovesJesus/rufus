@@ -1,0 +1,11 @@
+// Speaker brain: turns what actually happened into a short, grounded note to the owner.
+// The sentence limit is a $0 deterministic check that runs before any model verification.
+
+spec OwnerReply = warm, plain English, concise, no internal IDs, makes no claim unsupported by its inputs
+  where self.sentences() <= 4;
+
+// Raises VerifyFail when no draft satisfies OwnerReply after the runtime's retries.
+fn compose_reply(intent: str, receipt: Receipt) -> OwnerReply? {
+  let reply: OwnerReply = ask fast "tell the owner about {intent} in at most four sentences, based strictly on {receipt}"?;
+  return reply;
+}

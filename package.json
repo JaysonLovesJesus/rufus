@@ -1,7 +1,7 @@
 {
   "name": "rufus",
-  "version": "0.1.0",
-  "description": "A personal AI chief of staff combining deterministic code, local ML, and LLMs to be fast, cheap, honest, and reliable.",
+  "version": "3.0.0",
+  "description": "Personal AI chief of staff built on the .rf natural-language-first compiler & durable runtime.",
   "license": "MIT",
   "type": "module",
   "private": true,
@@ -9,19 +9,16 @@
     "node": ">=20"
   },
   "scripts": {
-    "rufus": "tsx src/cli.ts",
+    "rufus": "tsx packages/rufus-v3/src/cli.ts",
+    "lang": "tsx packages/lang/src/cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "verify": "tsx src/cli.ts verify",
-    "check": "tsc --noEmit && vitest run && tsx src/cli.ts verify"
+    "check": "tsc --noEmit && vitest run"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.1"
-  },
-  "dependencies": {
-    "transcribe-cpp": "^0.5.0"
   }
 }

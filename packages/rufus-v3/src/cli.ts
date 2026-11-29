@@ -9,6 +9,10 @@ import {
   type StructFieldSchema,
 } from '../../lang/src/index';
 import { RufusV3Engine, type RunOutcome } from './engine';
+import { RufusV3Daemon } from './daemon';
+import { startV3Dashboard } from './dashboard';
+import { ActiveAppSense, ReposSense, SenseManager, TelegramSense } from './senses';
+import { createDefaultToolRegistry } from './tools';
 import { RufusV3Store, type V3Event } from './store';
 
 const RUFUS_V3_STRUCTS: Record<string, StructFieldSchema[]> = {
@@ -292,6 +296,71 @@ export async function main(argv: string[]): Promise<void> {
     } finally {
       await provider.close();
     }
+  }
+
+  if (cmd === 'dashboard') {
+    const provider = new ClaudeLangProvider({ structs: RUFUS_V3_STRUCTS });
+    const tools = createDefaultToolRegistry({ workspaceDir: parsed.workspaceDir });
+    const engine = new RufusV3Engine({
+      workspaceDir: parsed.workspaceDir,
+      provider,
+      onExecute: (plan) => tools.executePlan(plan),
+      onSend: (msg) => console.log(`[Rufus] ${msg}`),
+    });
+    const dash = await startV3Dashboard({
+      workspaceDir: parsed.workspaceDir,
+      onAnswer: (runId, answer) => engine.answerHuman(runId, answer),
+    });
+    console.log(`Rufus v3 dashboard: ${dash.url}  (workspace ${parsed.workspaceDir}). Ctrl+C to stop.`);
+    const stop = async () => {
+      await dash.close();
+      await provider.close();
+      process.exit(0);
+    };
+    process.on('SIGINT', () => void stop());
+    process.on('SIGTERM', () => void stop());
+    await new Promise(() => {});
+  }
+
+  if (cmd === 'start') {
+    const provider = new ClaudeLangProvider({ structs: RUFUS_V3_STRUCTS });
+    const tools = createDefaultToolRegistry({ workspaceDir: parsed.workspaceDir });
+    const senses = new SenseManager({ stateDir: parsed.workspaceDir });
+    if (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) {
+      senses.register(
+        new TelegramSense({
+          token: process.env.TELEGRAM_BOT_TOKEN,
+          ownerChatId: process.env.TELEGRAM_CHAT_ID,
+          stateDir: parsed.workspaceDir,
+        }),
+      );
+    }
+    senses.register(new ReposSense({ repos: [process.cwd()] }));
+    senses.register(new ActiveAppSense());
+
+    const daemon = new RufusV3Daemon({
+      workspaceDir: parsed.workspaceDir,
+      provider,
+      senses: [senses],
+      onExecute: (plan) => tools.executePlan(plan),
+      onSend: (msg) => console.log(`[Rufus] ${msg}`),
+    });
+    await daemon.start();
+    const dash = await startV3Dashboard({
+      workspaceDir: parsed.workspaceDir,
+      onAnswer: (runId, answer) => daemon.engine.answerHuman(runId, answer),
+    });
+    console.log(`Rufus v3 daemon: http://127.0.0.1:${daemon.port}/health`);
+    console.log(`Rufus v3 dashboard: ${dash.url}`);
+    const stop = async () => {
+      await dash.close();
+      await daemon.stop();
+      await provider.close();
+      process.exit(0);
+    };
+    process.on('SIGINT', () => void stop());
+    process.on('SIGTERM', () => void stop());
+    await new Promise(() => {});
   }
 
   throw new Error(`Unknown command: ${cmd}. Run with --help for usage.`);

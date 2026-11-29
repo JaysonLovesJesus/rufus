@@ -1,8 +1,9 @@
 /**
- * Real Claude CLI ModelProvider for the Rufus NL-native language (.rf).
- * Reuses Rufus's isolated ClaudeCliProvider (stream-json, warm slots, no session leakage).
+ * Self-contained Claude CLI ModelProvider for the .rf language runtime.
+ * Spawns isolated `claude -p` processes directly (zero dependency on legacy v2 code).
  */
-import { ClaudeCliProvider } from '../../../src/providers/claude';
+import { spawn } from 'node:child_process';
+import os from 'node:os';
 import type {
   ModelAskRequest,
   ModelAskResponse,
@@ -18,7 +19,6 @@ export interface ClaudeLangProviderOptions {
   reasoningModel?: string;
   verifyModel?: string;
   timeoutMs?: number;
-  /** Optional struct schemas so Claude emits exact JSON fields for struct extractions. */
   structs?: Record<string, StructFieldSchema[]>;
 }
 
@@ -50,30 +50,110 @@ function parseJsonLoose(text: string): Record<string, unknown> | null {
   }
 }
 
+async function runClaudeCli(opts: {
+  model: string;
+  system: string;
+  prompt: string;
+  effort?: string;
+  timeoutMs: number;
+}): Promise<{ text: string; costUsd: number }> {
+  const args = [
+    ...(opts.effort ? ['--effort', opts.effort] : []),
+    '-p',
+    '--output-format',
+    'json',
+    '--strict-mcp-config',
+    '--mcp-config',
+    '{"mcpServers":{}}',
+    '--tools',
+    '',
+    '--setting-sources',
+    '',
+    '--safe-mode',
+    '--no-session-persistence',
+    '--system-prompt',
+    opts.system,
+    '--model',
+    opts.model,
+  ];
+
+  return new Promise((resolve, reject) => {
+    const child = spawn('claude', args, {
+      cwd: os.tmpdir(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let done = false;
+
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      child.kill('SIGKILL');
+      reject(new Error(`claude CLI timed out after ${opts.timeoutMs}ms`));
+    }, opts.timeoutMs);
+
+    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
+    child.on('error', (err) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      const parsed = parseJsonLoose(stdout);
+      if (parsed) {
+        if (parsed.is_error === true) {
+          reject(new Error(`claude CLI error: ${String(parsed.result ?? stderr).slice(0, 300)}`));
+          return;
+        }
+        resolve({
+          text: String(parsed.result ?? '').trim(),
+          costUsd: typeof parsed.total_cost_usd === 'number' ? parsed.total_cost_usd : 0,
+        });
+        return;
+      }
+      if (code !== 0) {
+        reject(new Error(`claude CLI exited ${code}: ${(stderr || stdout).trim().slice(0, 300)}`));
+        return;
+      }
+      resolve({ text: stdout.trim(), costUsd: 0 });
+    });
+
+    child.stdin.write(opts.prompt);
+    child.stdin.end();
+  });
+}
+
 export class ClaudeLangProvider implements ModelProvider {
-  private readonly fast: ClaudeCliProvider;
-  private readonly standard: ClaudeCliProvider;
-  private readonly reasoning: ClaudeCliProvider;
-  private readonly verifier: ClaudeCliProvider;
+  private readonly fastModel: string;
+  private readonly defaultModel: string;
+  private readonly reasoningModel: string;
+  private readonly verifyModel: string;
+  private readonly timeoutMs: number;
   private readonly structs: Record<string, StructFieldSchema[]>;
 
   constructor(opts: ClaudeLangProviderOptions = {}) {
-    const timeoutMs = opts.timeoutMs ?? 60_000;
-    this.fast = new ClaudeCliProvider({ model: opts.fastModel ?? 'haiku', effort: 'low', timeoutMs });
-    this.standard = new ClaudeCliProvider({ model: opts.defaultModel ?? 'sonnet', effort: 'low', timeoutMs });
-    this.reasoning = new ClaudeCliProvider({ model: opts.reasoningModel ?? 'sonnet', timeoutMs });
-    this.verifier = new ClaudeCliProvider({ model: opts.verifyModel ?? 'haiku', effort: 'low', timeoutMs });
+    this.fastModel = opts.fastModel ?? 'haiku';
+    this.defaultModel = opts.defaultModel ?? 'sonnet';
+    this.reasoningModel = opts.reasoningModel ?? 'sonnet';
+    this.verifyModel = opts.verifyModel ?? 'haiku';
+    this.timeoutMs = opts.timeoutMs ?? 60_000;
     this.structs = opts.structs ?? {};
   }
 
-  private pickProvider(target: string): ClaudeCliProvider {
-    if (target === 'fast') return this.fast;
-    if (target === 'reasoning') return this.reasoning;
-    return this.standard;
+  private pickModel(target: string): { model: string; effort?: string } {
+    if (target === 'fast') return { model: this.fastModel, effort: 'low' };
+    if (target === 'reasoning') return { model: this.reasoningModel };
+    return { model: this.defaultModel, effort: 'low' };
   }
 
   async ask(req: ModelAskRequest): Promise<ModelAskResponse> {
-    const cli = this.pickProvider(req.target);
+    const { model, effort } = this.pickModel(req.target);
     const typeName = req.expectedType?.replace(/\?$/, '').trim();
     const structFields = typeName ? this.structs[typeName] : undefined;
 
@@ -106,17 +186,22 @@ export class ClaudeLangProvider implements ModelProvider {
       );
     }
 
-    const res = await cli.completeWithStats({ system, prompt: userLines.join('\n') });
-    const raw = res.text.trim();
-    const costUsd = res.stats?.costUsd ?? 0;
+    const res = await runClaudeCli({
+      model,
+      effort,
+      system,
+      prompt: userLines.join('\n'),
+      timeoutMs: this.timeoutMs,
+    });
+    const raw = res.text;
 
     if (typeName === 'bool' || typeName === 'boolean') {
-      return { output: /^true\b/i.test(raw), costUsd };
+      return { output: /^true\b/i.test(raw), costUsd: res.costUsd };
     }
     if (structFields && /^null$/i.test(raw)) {
-      return { output: null, costUsd };
+      return { output: null, costUsd: res.costUsd };
     }
-    return { output: raw, costUsd };
+    return { output: raw, costUsd: res.costUsd };
   }
 
   async verify(req: ModelVerifyRequest): Promise<ModelVerifyResponse> {
@@ -135,26 +220,25 @@ export class ClaudeLangProvider implements ModelProvider {
         : 'Grounded Evidence: (none)',
     ].join('\n\n');
 
-    const res = await this.verifier.completeWithStats({ system, prompt });
-    const raw = res.text.trim();
-    const costUsd = res.stats?.costUsd ?? 0;
-    const parsed = parseJsonLoose(raw);
+    const res = await runClaudeCli({
+      model: this.verifyModel,
+      effort: 'low',
+      system,
+      prompt,
+      timeoutMs: this.timeoutMs,
+    });
+    const parsed = parseJsonLoose(res.text);
     if (parsed && typeof parsed.passed === 'boolean') {
       return {
         passed: parsed.passed,
         reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
-        costUsd,
+        costUsd: res.costUsd,
       };
     }
-    return { passed: /\btrue\b/i.test(raw), reason: raw.slice(0, 140), costUsd };
+    return { passed: /\btrue\b/i.test(res.text), reason: res.text.slice(0, 140), costUsd: res.costUsd };
   }
 
   async close(): Promise<void> {
-    await Promise.all([
-      this.fast.close?.(),
-      this.standard.close?.(),
-      this.reasoning.close?.(),
-      this.verifier.close?.(),
-    ]);
+    // One-shot processes exit cleanly on completion.
   }
 }

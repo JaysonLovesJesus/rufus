@@ -1,0 +1,11 @@
+// Planner brain: picks the single next move. It proposes only and never executes.
+
+struct Plan { summary: str, action: str, target: str, detail: str }
+
+spec RiskyAction = messages another person, deletes data, mutates code, or spends money;
+
+// Returns null when the model cannot produce a well-formed Plan.
+fn plan_move(event: Event, active_goals: list, recent: list) -> Plan? {
+  let plan: Plan = ask reasoning "decide the single best next move for {event} given active goals {active_goals} and recent activity {recent}"?;
+  return plan;
+}

@@ -1,0 +1,15 @@
+// Bouncer brain: sorts an incoming event into one lane before anything expensive runs.
+
+spec DirectOwner = a direct message, question, or instruction sent to Rufus by the owner;
+spec Urgent      = time-sensitive travel, billing, security, a calendar change, or a person waiting on a reply;
+spec Noise       = marketing newsletter, automated promotion, or routine chatter that needs no action;
+
+// Returns "direct_owner", "urgent", "noise", or "other". The first matching spec wins.
+fn classify(event: Event) -> str {
+  match event {
+    DirectOwner => return "direct_owner",
+    Urgent      => return "urgent",
+    Noise       => return "noise",
+    _           => return "other"
+  }
+}

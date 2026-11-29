@@ -55,8 +55,11 @@ fn handle_world(event: Event) {
 
 fn on_event(event: Event) {
   try {
+    if event.actor == "owner" || event.from == "owner" {
+      handle_owner(event);
+      return;
+    }
     match event {
-      DirectFromOwner => handle_owner(event),
       ImportantEvent  => handle_world(event),
       Noise           => inbox.archive(event.id),
       _               => {}
