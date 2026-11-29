@@ -9,11 +9,17 @@
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" defer></script>
 </head>
-<body>
+<body data-view="overview">
   <a class="skip-link" href="#main">Skip to content</a>
 
   <header class="rail" id="rail">
     <a class="wordmark" href="#top">Rufus</a>
+    <nav class="view-nav" id="viewNav" role="tablist" aria-label="Dashboard views">
+      <button type="button" role="tab" data-view="overview" aria-selected="true">Overview</button>
+      <button type="button" role="tab" data-view="goals" aria-selected="false">Goals</button>
+      <button type="button" role="tab" data-view="timeline" aria-selected="false">Timeline</button>
+      <button type="button" role="tab" data-view="anatomy" aria-selected="false">Anatomy</button>
+    </nav>
     <span class="rail-state" id="railState"></span>
     <span class="rail-item" id="daemon"></span>
     <span class="rail-item credits" id="credits"></span>
@@ -34,6 +40,32 @@
     </section>
 
     <main id="main">
+      <section class="overview" id="overviewSec" aria-label="System overview">
+        <div class="flow-strip" id="flowStrip" aria-label="Live pipeline flow"></div>
+        <div class="ov-grid">
+          <div class="ov-col">
+            <div class="ov-head">
+              <h2>Active goals</h2>
+              <button type="button" class="ov-more" data-jump-view="goals">All goals →</button>
+            </div>
+            <div class="ov-list" id="ovGoals"></div>
+          </div>
+          <div class="ov-col">
+            <div class="ov-head">
+              <h2>Needs you</h2>
+              <span class="ov-meta" id="ovNeedsCount"></span>
+            </div>
+            <div class="ov-needs" id="ovNeeds"></div>
+
+            <div class="ov-head ov-head-sub">
+              <h2>Recent wakes</h2>
+              <button type="button" class="ov-more" data-jump-view="timeline">Full log →</button>
+            </div>
+            <div class="ov-wakes" id="ovWakes"></div>
+          </div>
+        </div>
+      </section>
+
       <section class="stage" id="stage">
         <figure class="plate" id="plate">
           <svg id="plateSvg" class="plate-svg" role="group" aria-label="Anatomy of Rufus: senses, memory, bouncer, gaps, desk, decide, trust gate, repeat, tools and sleep"></svg>
