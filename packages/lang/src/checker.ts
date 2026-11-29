@@ -44,7 +44,34 @@ export interface ModuleInterface {
 export interface CheckOptions {
   /** Interfaces of imported `.rf` modules, keyed by the import specifier as written. */
   modules?: ReadonlyMap<string, ModuleInterface>;
+  /**
+   * Sandbox mode for LLM-synthesized `.rf` programs:
+   * forbids `import` declarations and host-escape globals (`process`, `fetch`, `globalThis`, etc.)
+   * so synthesized programs can only invoke declared `tool read` / `tool write` capabilities.
+   */
+  sandbox?: boolean;
 }
+
+const SANDBOX_FORBIDDEN_GLOBALS: ReadonlySet<string> = new Set([
+  'process',
+  'globalThis',
+  'Buffer',
+  'fetch',
+  'Request',
+  'Response',
+  'Headers',
+  'setTimeout',
+  'clearTimeout',
+  'setInterval',
+  'clearInterval',
+  'setImmediate',
+  'clearImmediate',
+  'queueMicrotask',
+  'Function',
+  'eval',
+  'crypto',
+  'performance',
+]);
 
 /**
  * What an imported local name refers to. `unknown` is a named import from a `.rf`
@@ -324,6 +351,7 @@ export function analyzeEffects(program: Program): EffectAnalysis {
 interface Scope {
   vars: Set<string>;
   nonSerializable: Set<string>;
+  immutable: Set<string>;
 }
 
 class Checker {
@@ -339,6 +367,7 @@ class Checker {
   private readonly lets = new Set<string>();
   private readonly imports = new Map<string, ImportBinding>();
   private readonly modules: CheckOptions['modules'];
+  private readonly sandbox: boolean;
 
   private readonly scopes: Scope[] = [];
   private inGoTask = false;
@@ -347,6 +376,7 @@ class Checker {
   constructor(program: Program, options: CheckOptions = {}) {
     this.program = program;
     this.modules = options.modules;
+    this.sandbox = options.sandbox === true;
     this.sourceLines = program.source.split(/\r?\n/);
   }
 
@@ -450,6 +480,15 @@ class Checker {
   }
 
   private checkImport(decl: ImportDecl): void {
+    if (this.sandbox) {
+      this.report(
+        'E012',
+        '`import` is not allowed in sandboxed `.rf` programs',
+        decl.span,
+        'use declared `tool read` / `tool write` capabilities instead',
+      );
+      return;
+    }
     const iface = this.modules?.get(decl.source);
     if (!iface) return;
     if (decl.defaultName !== undefined) {
@@ -512,14 +551,14 @@ class Checker {
   }
 
   private pushScope(): void {
-    this.scopes.push({ vars: new Set(), nonSerializable: new Set() });
+    this.scopes.push({ vars: new Set(), nonSerializable: new Set(), immutable: new Set() });
   }
 
   private popScope(): void {
     this.scopes.pop();
   }
 
-  private declareVar(name: string, nonSerializable: boolean): void {
+  private declareVar(name: string, nonSerializable: boolean, immutable = false): void {
     const top = this.scopes[this.scopes.length - 1];
     if (!top) return;
     top.vars.add(name);
@@ -528,6 +567,20 @@ class Checker {
     } else {
       top.nonSerializable.delete(name);
     }
+    if (immutable) {
+      top.immutable.add(name);
+    } else {
+      top.immutable.delete(name);
+    }
+  }
+
+  private isImmutableVar(name: string): boolean {
+    for (let i = this.scopes.length - 1; i >= 0; i--) {
+      if (this.scopes[i].vars.has(name)) {
+        return this.scopes[i].immutable.has(name);
+      }
+    }
+    return false;
   }
 
   private markClosed(name: string): void {
@@ -717,10 +770,18 @@ class Checker {
         }
         this.checkExpr(stmt.value);
         this.checkName(stmt.name, stmt.span);
+        if (this.toolRoots.has(stmt.name)) {
+          this.report(
+            'E013',
+            `local variable '${stmt.name}' shadows declared tool namespace '${stmt.name}'`,
+            stmt.span,
+            `rename the variable (e.g. '${stmt.name}Data') so '${stmt.name}.*' remains accessible`,
+          );
+        }
         const nonSer =
           this.isNonSerializableType(stmt.type) ||
           this.isNonSerializableExpr(stmt.value);
-        this.declareVar(stmt.name, nonSer);
+        this.declareVar(stmt.name, nonSer, !stmt.mutable);
         break;
       }
       case 'AssignStmt': {
@@ -731,6 +792,13 @@ class Checker {
         }
         if (!this.isInScope(stmt.name)) {
           this.emitUndefinedIdent(stmt.name, stmt.span);
+        } else if (this.isImmutableVar(stmt.name)) {
+          this.report(
+            'E014',
+            `cannot assign to immutable variable '${stmt.name}'`,
+            stmt.span,
+            `declare it as \`let mut ${stmt.name} = ...\` if you need to reassign it`,
+          );
         }
         this.checkExpr(stmt.value);
         const nonSer = this.isNonSerializableExpr(stmt.value);
@@ -841,6 +909,15 @@ class Checker {
   private checkExpr(expr: Expr): void {
     switch (expr.kind) {
       case 'IdentExpr': {
+        if (this.sandbox && SANDBOX_FORBIDDEN_GLOBALS.has(expr.name) && !this.isLocalVar(expr.name)) {
+          this.report(
+            'E012',
+            `'${expr.name}' is not allowed in sandboxed \`.rf\` programs`,
+            expr.span,
+            'use declared `tool read` / `tool write` capabilities instead',
+          );
+          break;
+        }
         if (!this.isInScope(expr.name)) {
           this.emitUndefinedIdent(expr.name, expr.span);
         }

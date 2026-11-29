@@ -263,6 +263,7 @@ export interface ModelAskRequest {
   prompt: string;
   refs?: Record<string, unknown>;
   expectedType?: string;
+  structSchema?: StructFieldSchema[];
   messages?: ModelMessage[];
   tools?: SessionTool[];
 }
@@ -626,6 +627,13 @@ function coercePrimitiveOrType(
         if (value === 1) return { ok: true, value: true };
         if (value === 0) return { ok: true, value: false };
       }
+      return { ok: false };
+    }
+
+    case 'array':
+    case 'list': {
+      const parsedArr = typeof value === 'string' ? tryParseJsonCandidate(value) : value;
+      if (Array.isArray(parsedArr)) return { ok: true, value: parsedArr };
       return { ok: false };
     }
 
@@ -1223,13 +1231,17 @@ export class RufusRuntime {
     meta?: { file?: string; line?: number; refs?: Record<string, unknown> },
   ): Promise<T> {
     const start = Date.now();
-    if (await this.hasCheckpoint(this.runId, stepId)) {
-      const saved = (await this.checkpoints.get(this.runId, stepId)) as T;
+    const effectiveStepId =
+      meta?.refs?.args !== undefined
+        ? `${stepId}:${createHash('sha256').update(stableJson(meta.refs.args)).digest('hex').slice(0, 12)}`
+        : stepId;
+    if (await this.hasCheckpoint(this.runId, effectiveStepId)) {
+      const saved = (await this.checkpoints.get(this.runId, effectiveStepId)) as T;
       this.trace.push({
         at: new Date().toISOString(),
         file: meta?.file,
         line: meta?.line,
-        stepId,
+        stepId: effectiveStepId,
         kind: 'tool_write',
         target: toolName,
         refs: meta?.refs,
@@ -1243,13 +1255,13 @@ export class RufusRuntime {
     }
 
     const receipt = await fn();
-    await this.checkpoints.set(this.runId, stepId, receipt);
+    await this.checkpoints.set(this.runId, effectiveStepId, receipt);
     this.writeStepsCount++;
     this.trace.push({
       at: new Date().toISOString(),
       file: meta?.file,
       line: meta?.line,
-      stepId,
+      stepId: effectiveStepId,
       kind: 'tool_write',
       target: toolName,
       refs: meta?.refs,
@@ -1260,6 +1272,34 @@ export class RufusRuntime {
       durationMs: Date.now() - start,
     });
     return receipt;
+  }
+
+  /** Format any value cleanly for template interpolation (prevents `[object Object]`). */
+  fmt(value: unknown): string {
+    if (value === null || value === undefined) return '';
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    if (Array.isArray(value)) {
+      return value.map((item) => this.fmt(item)).join(', ');
+    }
+    if (typeof value === 'object') {
+      const obj = value as Record<string, unknown>;
+      for (const k of ['title', 'summary', 'action', 'text', 'description', 'name', 'task']) {
+        if (typeof obj[k] === 'string' && obj[k]) {
+          const detail =
+            typeof obj.detail === 'string'
+              ? obj.detail
+              : typeof obj.why === 'string'
+                ? obj.why
+                : typeof obj.reason === 'string'
+                  ? obj.reason
+                  : '';
+          return detail && detail !== obj[k] ? `${obj[k]} — ${detail}` : String(obj[k]);
+        }
+      }
+      return JSON.stringify(obj);
+    }
+    return String(value);
   }
 
   // ------------------------------------------------------------------ Pillar 3: Budget Enforcement
@@ -1565,6 +1605,7 @@ export class RufusRuntime {
     }
 
     // Standard model ask (with optional Pillar 6 Struct Shape Repair)
+    const structSchema = isRegisteredStruct && baseType ? this.structs.get(baseType) : undefined;
     this.checkBudget();
     this.turns++;
     const res = await this.provider.ask({
@@ -1572,13 +1613,34 @@ export class RufusRuntime {
       prompt: opts.prompt,
       refs,
       expectedType: opts.expectedType,
+      structSchema,
     });
     const costUsd = res.costUsd ?? 0;
     this.totalCostUsd += costUsd;
 
     let finalOutput: unknown = res.output;
+    let totalAskCost = costUsd;
     if (isRegisteredStruct && baseType) {
       finalOutput = repairStructValue(res.output, baseType, this.structs);
+      if (finalOutput === null && structSchema && structSchema.length > 0 && !opts.expectedType?.endsWith('?')) {
+        // Pillar 6: 1-shot automatic shape repair retry for non-nullable structs
+        const schemaDesc = structSchema
+          .map((f) => `"${f.name}": ${f.type}${f.optional ? ' (optional)' : ''}`)
+          .join(', ');
+        this.checkBudget();
+        this.turns++;
+        const repairRes = await this.provider.ask({
+          target,
+          prompt: `${opts.prompt}\n\n[Shape repair: your previous response did not match struct ${baseType}. Return ONLY a valid JSON object matching { ${schemaDesc} } with ALL required fields populated. Do NOT return null.]`,
+          refs,
+          expectedType: opts.expectedType,
+          structSchema,
+        });
+        const repairCost = repairRes.costUsd ?? 0;
+        this.totalCostUsd += repairCost;
+        totalAskCost += repairCost;
+        finalOutput = repairStructValue(repairRes.output, baseType, this.structs);
+      }
     }
 
     this.trace.push({
@@ -1692,11 +1754,13 @@ export class RufusRuntime {
     req.checkExtraBudget?.();
     this.checkBudget();
     this.turns++;
+    const structSchema = isRegisteredStruct && baseType ? this.structs.get(baseType) : undefined;
     const res = await this.provider.ask({
       target: req.tier,
       prompt: req.prompt,
       refs,
       expectedType: req.expectedType,
+      structSchema,
       messages: req.messages,
       tools: req.tools,
     });

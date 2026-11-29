@@ -711,8 +711,12 @@ class Codegen {
           );
         } else {
           const iterJs = this.emitExpr(stmt.iter);
+          const iterVar = this.nextTemp('iter');
           const loop = this.inAsync ? 'for await' : 'for';
-          lines.push(`${indent}${loop} (const ${stmt.varName} of ${iterJs}) {`);
+          lines.push(`${indent}const ${iterVar} = ${iterJs};`);
+          lines.push(
+            `${indent}${loop} (const ${stmt.varName} of (${iterVar} != null && (typeof ${iterVar}[Symbol.iterator] === 'function' || typeof ${iterVar}[Symbol.asyncIterator] === 'function') ? ${iterVar} : [])) {`,
+          );
         }
         lines.push(...this.emitBlock(stmt.body, indent + '  '));
         lines.push(`${indent}}`);
@@ -941,7 +945,7 @@ class Codegen {
 
     if (this.isWriteTool(calleeName)) {
       const stepId = this.stepId(expr.span.line, expr.span.col);
-      return `await ${this.rt()}.writeStep(${JSON.stringify(stepId)}, ${JSON.stringify(calleeName)}, async () => ${rawCall})`;
+      return `await (async () => { const __a = [${argsJs}]; return ${this.rt()}.writeStep(${JSON.stringify(stepId)}, ${JSON.stringify(calleeName)}, async () => ${calleeJs}(...__a), { refs: { args: __a } }); })()`;
     }
 
     if (isSyncCallee(calleeName)) {
@@ -1059,7 +1063,11 @@ class Codegen {
 
   private emitTemplate(parts: TemplatePart[]): string {
     const body = parts
-      .map((p) => (p.kind === 'Text' ? escapeTemplateText(p.value) : `\${${this.emitExpr(p.expr)}}`))
+      .map((p) => {
+        if (p.kind === 'Text') return escapeTemplateText(p.value);
+        const e = this.emitExpr(p.expr);
+        return `\${((__v) => __v != null && typeof __v === 'object' ? (Array.isArray(__v) ? __v.map((__i) => __i != null && typeof __i === 'object' ? (__i.title ?? __i.summary ?? __i.action ?? __i.text ?? JSON.stringify(__i)) : String(__i ?? '')).join(', ') : (__v.title ?? __v.summary ?? __v.action ?? __v.text ?? JSON.stringify(__v))) : String(__v ?? ''))(${e})}`;
+      })
       .join('');
     return `\`${body}\``;
   }
@@ -1087,8 +1095,8 @@ class Codegen {
   }
 }
 
-export function compile(program: Program): CompileResult {
-  const diagnostics = check(program);
+export function compile(program: Program, options?: CheckOptions): CompileResult {
+  const diagnostics = check(program, options);
   const effects = analyzeEffects(program);
   const moduleBody = new Codegen(program, effects).generateModuleBody();
 

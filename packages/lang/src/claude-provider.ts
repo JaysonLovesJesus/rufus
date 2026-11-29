@@ -155,7 +155,7 @@ export class ClaudeLangProvider implements ModelProvider {
   async ask(req: ModelAskRequest): Promise<ModelAskResponse> {
     const { model, effort } = this.pickModel(req.target);
     const typeName = req.expectedType?.replace(/\?$/, '').trim();
-    const structFields = typeName ? this.structs[typeName] : undefined;
+    const structFields = req.structSchema ?? (typeName ? this.structs[typeName] : undefined);
 
     let system = [
       'You are executing a typed `ask` expression inside the .rf programming language runtime.',
