@@ -3,14 +3,14 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemoryIndex } from '../packages/rufus-v3/src/memory';
-import { RufusV3Store, type TraceRecord } from '../packages/rufus-v3/src/store';
-import { createDefaultToolRegistry, ToolRegistry } from '../packages/rufus-v3/src/tools';
-import { defineTool } from '../packages/rufus-v3/src/tools/registry';
+import { MemoryIndex } from '../packages/rufus/src/memory';
+import { RufusV3Store, type TraceRecord } from '../packages/rufus/src/store';
+import { createDefaultToolRegistry, ToolRegistry } from '../packages/rufus/src/tools';
+import { defineTool } from '../packages/rufus/src/tools/registry';
 
 let workspaceDir: string;
 beforeEach(async () => {
-  workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rufus-v3-'));
+  workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rufus-'));
 });
 afterEach(async () => {
   await fs.rm(workspaceDir, { recursive: true, force: true });

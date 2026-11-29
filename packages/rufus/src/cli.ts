@@ -29,7 +29,7 @@ const RUFUS_V3_STRUCTS: Record<string, StructFieldSchema[]> = {
 };
 
 function defaultWorkspace(): string {
-  return process.env.RUFUS_V3_DIR || path.join(os.homedir(), '.rufus-v3');
+  return process.env.RUFUS_DIR || path.join(os.homedir(), '.rufus');
 }
 
 interface ParsedArgs {
@@ -103,7 +103,7 @@ function printOutcome(outcome: RunOutcome): void {
     console.log(`\n[Rufus needs approval]`);
     console.log(`Run ID:   ${outcome.runId}`);
     console.log(`Question: ${outcome.question}`);
-    console.log(`Resume:   rufus-v3 answer ${outcome.runId} yes|no\n`);
+    console.log(`Resume:   rufus answer ${outcome.runId} yes|no\n`);
     return;
   }
 
@@ -119,12 +119,12 @@ function printHelp(): void {
       'Rufus v3 CLI (.rf runtime)',
       '',
       'Usage:',
-      '  rufus-v3 wake "<message>" [--workspace <dir>] [--auto-approve]',
-      '  rufus-v3 event --source <src> --text "<text>" [--subject <subj>] [--from <from>] [--workspace <dir>] [--auto-approve]',
-      '  rufus-v3 pending [--workspace <dir>]',
-      '  rufus-v3 answer <runId> <yes|no|text> [--workspace <dir>]',
-      '  rufus-v3 goals [--workspace <dir>] [--add "<title>" "<target>"]',
-      '  rufus-v3 replay <runId> [--workspace <dir>]',
+      '  rufus wake "<message>" [--workspace <dir>] [--auto-approve]',
+      '  rufus event --source <src> --text "<text>" [--subject <subj>] [--from <from>] [--workspace <dir>] [--auto-approve]',
+      '  rufus pending [--workspace <dir>]',
+      '  rufus answer <runId> <yes|no|text> [--workspace <dir>]',
+      '  rufus goals [--workspace <dir>] [--add "<title>" "<target>"]',
+      '  rufus replay <runId> [--workspace <dir>]',
       '',
       `Default workspace: ${defaultWorkspace()}`,
     ].join('\n'),
@@ -189,7 +189,7 @@ export async function main(argv: string[]): Promise<void> {
     if (parsed.add) {
       const [title, target] = parsed.positionals;
       if (!title || !target) {
-        throw new Error('Usage: rufus-v3 goals --add "<title>" "<target>" [--workspace <dir>]');
+        throw new Error('Usage: rufus goals --add "<title>" "<target>" [--workspace <dir>]');
       }
       const goal = store.addGoal({ title, target });
       console.log(`Added goal ${goal.id}: ${goal.title} (target: ${goal.target})`);
@@ -209,7 +209,7 @@ export async function main(argv: string[]): Promise<void> {
   if (cmd === 'replay') {
     const [runId] = parsed.positionals;
     if (!runId) {
-      throw new Error('Usage: rufus-v3 replay <runId> [--workspace <dir>]');
+      throw new Error('Usage: rufus replay <runId> [--workspace <dir>]');
     }
     const engine = new RufusV3Engine({
       workspaceDir: parsed.workspaceDir,
@@ -251,7 +251,7 @@ export async function main(argv: string[]): Promise<void> {
       if (cmd === 'wake') {
         const message = parsed.positionals.join(' ').trim();
         if (!message) {
-          throw new Error('Usage: rufus-v3 wake "<message>" [--workspace <dir>] [--auto-approve]');
+          throw new Error('Usage: rufus wake "<message>" [--workspace <dir>] [--auto-approve]');
         }
         const event: V3Event = {
           id: `evt_${randomUUID().slice(0, 8)}`,
@@ -268,7 +268,7 @@ export async function main(argv: string[]): Promise<void> {
       if (cmd === 'event') {
         if (!parsed.source || !parsed.text) {
           throw new Error(
-            'Usage: rufus-v3 event --source <src> --text "<text>" [--workspace <dir>] [--auto-approve]',
+            'Usage: rufus event --source <src> --text "<text>" [--workspace <dir>] [--auto-approve]',
           );
         }
         const event: V3Event = {
@@ -288,7 +288,7 @@ export async function main(argv: string[]): Promise<void> {
       const [runId, ...answerParts] = parsed.positionals;
       const rawAnswer = answerParts.join(' ').trim();
       if (!runId || !rawAnswer) {
-        throw new Error('Usage: rufus-v3 answer <runId> <yes|no|text> [--workspace <dir>]');
+        throw new Error('Usage: rufus answer <runId> <yes|no|text> [--workspace <dir>]');
       }
       const outcome = await engine.answerHuman(runId, parseHumanAnswer(rawAnswer));
       printOutcome(outcome);

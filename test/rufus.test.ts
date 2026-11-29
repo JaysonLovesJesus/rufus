@@ -8,16 +8,16 @@ import {
   type ModelProvider,
   type ModelVerifyRequest,
 } from '../packages/lang/src/index';
-import { RufusV3Engine, type PlanInput } from '../packages/rufus-v3/src/engine';
-import type { V3Event } from '../packages/rufus-v3/src/store';
+import { RufusV3Engine, type PlanInput } from '../packages/rufus/src/engine';
+import type { V3Event } from '../packages/rufus/src/store';
 
-const RUFUS_RF_PATH = path.resolve('packages/rufus-v3/rufus.rf');
+const RUFUS_RF_PATH = path.resolve('packages/rufus/rufus.rf');
 const RUFUS_RF_SOURCE = fs.readFileSync(RUFUS_RF_PATH, 'utf8');
 
 const tempDirs: string[] = [];
 
 function makeTempWorkspace(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rufus-v3-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rufus-test-'));
   tempDirs.push(dir);
   return dir;
 }

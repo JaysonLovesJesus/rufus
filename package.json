@@ -9,7 +9,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "rufus": "tsx packages/rufus-v3/src/cli.ts",
+    "rufus": "tsx packages/rufus/src/cli.ts",
     "lang": "tsx packages/lang/src/cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

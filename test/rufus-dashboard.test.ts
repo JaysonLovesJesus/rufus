@@ -10,9 +10,9 @@ import {
   type V3Dashboard,
   type V3DashboardOptions,
   type V3DashboardState,
-} from '../packages/rufus-v3/src/dashboard';
-import { RufusV3Engine, type PlanInput } from '../packages/rufus-v3/src/engine';
-import { RufusV3Store, type V3Event } from '../packages/rufus-v3/src/store';
+} from '../packages/rufus/src/dashboard';
+import { RufusV3Engine, type PlanInput } from '../packages/rufus/src/engine';
+import { RufusV3Store, type V3Event } from '../packages/rufus/src/store';
 
 const tempDirs: string[] = [];
 const dashboards: V3Dashboard[] = [];
@@ -23,7 +23,7 @@ afterEach(async () => {
 });
 
 function makeWorkspace(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rufus-v3-dash-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rufus-dash-'));
   tempDirs.push(dir);
   return dir;
 }

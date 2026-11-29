@@ -99,7 +99,7 @@ export class RufusV3Daemon {
     this.onError =
       opts.onError ??
       ((error, context) => {
-        console.error(`[rufus-v3] ${context}:`, error);
+        console.error(`[rufus] ${context}:`, error);
       });
   }
 

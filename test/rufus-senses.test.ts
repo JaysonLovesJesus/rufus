@@ -18,14 +18,14 @@ import {
   type SensePollContext,
   type TelegramFetch,
   type TelegramUpdate,
-} from '../packages/rufus-v3/src/senses/index';
-import type { V3Sense } from '../packages/rufus-v3/src/daemon';
-import type { PendingHuman, V3Event } from '../packages/rufus-v3/src/store';
+} from '../packages/rufus/src/senses/index';
+import type { V3Sense } from '../packages/rufus/src/daemon';
+import type { PendingHuman, V3Event } from '../packages/rufus/src/store';
 
 const tempDirs: string[] = [];
 
 function tempDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rufus-v3-senses-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rufus-senses-'));
   tempDirs.push(dir);
   return dir;
 }

@@ -10,18 +10,18 @@ import {
   type ModelProvider,
   type ModelVerifyRequest,
 } from '../packages/lang/src/index';
-import { RufusV3Daemon, type RufusV3DaemonOptions, type V3Sense } from '../packages/rufus-v3/src/daemon';
-import type { RunOutcome } from '../packages/rufus-v3/src/engine';
-import { V3Scheduler } from '../packages/rufus-v3/src/scheduler';
-import type { V3Event } from '../packages/rufus-v3/src/store';
+import { RufusV3Daemon, type RufusV3DaemonOptions, type V3Sense } from '../packages/rufus/src/daemon';
+import type { RunOutcome } from '../packages/rufus/src/engine';
+import { V3Scheduler } from '../packages/rufus/src/scheduler';
+import type { V3Event } from '../packages/rufus/src/store';
 
-const BRAINS_DIR = path.resolve('packages/rufus-v3/brains');
+const BRAINS_DIR = path.resolve('packages/rufus/brains');
 
 const tempDirs: string[] = [];
 const daemons: RufusV3Daemon[] = [];
 
 function makeTempWorkspace(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rufus-v3-daemon-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rufus-daemon-'));
   tempDirs.push(dir);
   return dir;
 }
