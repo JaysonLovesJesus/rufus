@@ -7,12 +7,15 @@ import { CreditTracker, isRateLimitError } from './credits';
  * - When a provider throws a rate-limit or unavailable error, records the reset time in CreditTracker
  *   and seamlessly falls through to the next provider in the chain.
  */
+const CONFIG_ERROR_RE = /please set an auth method|not authenticated|missing api key|invalid api key|not logged in|oauth/i;
+
 export class FallbackProvider implements ModelProvider {
   readonly name: string;
   private readonly chain: ModelProvider[];
   private readonly credits?: CreditTracker;
   private readonly now: () => Date;
   private lastActive: string;
+  private readonly disabledProviders = new Set<string>();
 
   constructor(opts: { chain: ModelProvider[]; credits?: CreditTracker; now?: () => Date }) {
     if (!opts.chain.length) throw new Error('FallbackProvider requires at least one provider');
@@ -46,6 +49,10 @@ export class FallbackProvider implements ModelProvider {
   async completeWithStats(req: ModelRequest): Promise<{ text: string; stats: ModelCallStats }> {
     const errors: string[] = [];
     for (const provider of this.chain) {
+      if (this.disabledProviders.has(provider.name)) {
+        errors.push(`${provider.name}: skipped (auth/config unavailable)`);
+        continue;
+      }
       const parked = this.credits ? await this.credits.activeLimit(provider.name, this.now()) : undefined;
       if (parked) {
         errors.push(`${provider.name}: parked until ${parked.resetLabel ?? parked.resetsAt}`);
@@ -62,7 +69,9 @@ export class FallbackProvider implements ModelProvider {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         errors.push(`${provider.name}: ${msg}`);
-        if (this.credits && isRateLimitError(msg)) {
+        if (CONFIG_ERROR_RE.test(msg)) {
+          this.disabledProviders.add(provider.name);
+        } else if (this.credits && isRateLimitError(msg)) {
           await this.credits.recordLimit(provider.name, msg, this.now());
         }
       }

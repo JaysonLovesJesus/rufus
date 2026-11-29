@@ -355,9 +355,15 @@ export async function runRpgWake(opts: RpgWakeOptions): Promise<RpgWakeReport> {
     const history = await recentHistory(opts.workspaceDir);
 
     // 2. New reality
+    const fmtReplyId = (replyTo?: string) => (replyTo ? replyTo.replace(/^tg_/, '') : '');
     const arrivalBlock = arrivals.length
       ? `New messages that arrived while you were working:\n${arrivals
-          .map((e) => `- [${formatLocalTime(e.timestamp)}] (${e.source}${formatParty(e)}${e.metadata?.messageId !== undefined ? ` | messageId:${e.metadata.messageId}` : ''}): ${e.text}`)
+          .map((e) => {
+            const rid = fmtReplyId(e.replyTo);
+            const rText = typeof e.metadata?.replyToText === 'string' && e.metadata.replyToText ? ` "${e.metadata.replyToText.slice(0, 80)}"` : '';
+            const replyPart = rid ? ` | in reply to messageId:${rid}${rText}` : '';
+            return `- [${formatLocalTime(e.timestamp)}] (${e.source}${formatParty(e)}${e.metadata?.messageId !== undefined ? ` | messageId:${e.metadata.messageId}` : ''}${replyPart}): ${e.text}`;
+          })
           .join('\n')}`
       : '';
 
@@ -379,7 +385,15 @@ export async function runRpgWake(opts: RpgWakeOptions): Promise<RpgWakeReport> {
     const tools = await opts.registry.selectForPrompt(toolQuery, topKTools);
 
     const triggerMsgId = opts.trigger.metadata?.messageId !== undefined ? ` | messageId:${opts.trigger.metadata.messageId}` : '';
-    const replyLine = replyToText ? `\n  (in reply to: "${replyToText}")` : '';
+    const triggerReplyId = fmtReplyId(opts.trigger.replyTo);
+    const replyLine =
+      triggerReplyId && replyToText
+        ? `\n  (in reply to messageId:${triggerReplyId}: "${replyToText}")`
+        : triggerReplyId
+          ? `\n  (in reply to messageId:${triggerReplyId})`
+          : replyToText
+            ? `\n  (in reply to: "${replyToText}")`
+            : '';
     const creditsLine = opts.getCreditsLine ? await opts.getCreditsLine().catch(() => undefined) : undefined;
     const prompt = [
       `Workspace path: ${opts.workspaceDir}`,
@@ -676,8 +690,12 @@ async function scheduleResume(opts: {
     await opts.registry.runAction('gaps.note', { gapId: g.id, resumeAttempts: attempt }, { workspaceDir: opts.workspaceDir, now: opts.now, wakeId: opts.wakeId, gapId: g.id });
   }
   // The gap stranded least often sets the time, so a fresh gap is not held back by one that keeps failing.
+  // If we crashed on a provider rate/5-hour limit, back off at least 30 min so watches don't slam the quota wall.
   const attempt = Math.min(...attempts.values());
-  const delay = Math.min(RESUME_MS * 2 ** (attempt - 1), RESUME_MAX_MS);
+  const errStr = opts.error ? errorText(opts.error) : '';
+  const isQuotaCrash = /5-hour limit|rate limit|parked until|usage limit/i.test(errStr);
+  const baseDelay = isQuotaCrash ? Math.max(30 * 60_000, RESUME_MS * 2 ** (attempt - 1)) : RESUME_MS * 2 ** (attempt - 1);
+  const delay = Math.min(baseDelay, RESUME_MAX_MS);
   const reason = `${END_REASON_TEXT[opts.endReason]} after ${opts.turns} turn(s)${opts.error ? `: ${errorText(opts.error).slice(0, 160)}` : ''}`;
   const lastMoves = stranded
     .map((g) => {

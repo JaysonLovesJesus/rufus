@@ -193,6 +193,9 @@ export function verifySpokenReply(
   if (/\b(?:verified facts|truth gate|wake context)\b/i.test(s)) {
     fails.push('mentioned internal plumbing (verified facts, the gate, the wake context): say plainly what is and isn\'t done');
   }
+  if (/\b(?:msg|message)\s*#?\d{3,}\b|\bmessageId:\s*\d+\b/i.test(s)) {
+    fails.push('cited an internal message number (the owner cannot see message IDs): refer to the message by its topic or quote a few words instead');
+  }
   // Numbered or bulleted: either way it's a list the owner can scan, so the short-reply budget doesn't apply.
   const hasList = /^\s*(?:1\.|[-•*])\s+\S/m.test(s);
   if (!hasList && s.length > 380) fails.push('message is too long/wordy (keep non-list replies under ~350 chars, 1-3 crisp sentences)');

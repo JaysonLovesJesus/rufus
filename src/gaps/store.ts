@@ -157,6 +157,8 @@ export function isDone(g: Pick<Gap, 'status'>): boolean {
  */
 export function needsNextMove(g: Pick<Gap, 'status' | 'standing' | 'window'>): boolean {
   if (isDone(g)) return false;
+  // Unapproved proposed gaps wait passively until the owner approves them — they never block sleep or force timer loops.
+  if (g.status === 'proposed') return false;
   return !(g.standing && !g.window);
 }
 

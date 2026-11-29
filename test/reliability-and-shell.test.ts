@@ -5,12 +5,16 @@ import { describe, expect, it } from 'vitest';
 import { Bouncer } from '../src/bouncer/bouncer';
 import { genericEvent } from '../src/events/ingest';
 import { WatchStore } from '../src/events/watches';
+import { needsNextMove } from '../src/gaps/store';
+import { FallbackProvider } from '../src/providers/fallback';
 import { ApprovalStore } from '../src/scripts/approvals';
 import { registerBuiltins } from '../src/scripts/builtins';
 import { passGate } from '../src/scripts/gate';
 import { ToolRegistry } from '../src/scripts/registry';
 import { isReadOnlyShellCommand } from '../src/scripts/shell-safety';
-import type { ToolManifest } from '../src/types';
+import { verifySpokenReply } from '../src/speaker/speaker';
+import type { ModelProvider, ToolManifest } from '../src/types';
+import { applyVoiceVocabulary } from '../src/voice/parakeet';
 
 const SHELL_MANIFEST: ToolManifest = {
   id: 'shell.run',
@@ -168,5 +172,69 @@ describe('Approval hijacking guard, ambient screen/focus rule, and watch dedupli
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('sleeps on sense health transitions and personal-contact DMs at $0 via rule', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rufus-personal-dm-'));
+    try {
+      await fs.writeFile(path.join(dir, 'personal-contacts.json'), JSON.stringify(['Sam', 'Lee']), 'utf8');
+      const bouncer = new Bouncer({ workspaceDir: dir });
+
+      const broken = await bouncer.decide(genericEvent({ source: 'system', kind: 'sense_broken', text: 'gmail failed' }));
+      expect(broken.label).toBe('SLEEP');
+      expect(broken.backend).toBe('rule');
+
+      const recovered = await bouncer.decide(genericEvent({ source: 'system', kind: 'sense_recovered', text: 'gmail recovered' }));
+      expect(recovered.label).toBe('SLEEP');
+      expect(recovered.backend).toBe('rule');
+
+      const dm = await bouncer.decide(genericEvent({ source: 'message', kind: 'chat', actor: 'Sam 🫶', text: 'Bring a headlamp' }));
+      expect(dm.label).toBe('SLEEP');
+      expect(dm.backend).toBe('rule');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not require next-move watches on unapproved proposed gaps', () => {
+    expect(needsNextMove({ status: 'proposed' })).toBe(false);
+    expect(needsNextMove({ status: 'open' })).toBe(true);
+    expect(needsNextMove({ status: 'waiting' })).toBe(true);
+    expect(needsNextMove({ status: 'closed' })).toBe(false);
+  });
+
+  it('skips unauthenticated fallback providers on subsequent calls', async () => {
+    let brokenCalls = 0;
+    const broken: ModelProvider = {
+      name: 'gemini-cli',
+      complete: async () => {
+        brokenCalls++;
+        throw new Error('gemini CLI error: Please set an Auth method in settings');
+      },
+    };
+    const local: ModelProvider = {
+      name: 'local:gemma',
+      complete: async () => 'ok from local',
+    };
+    const fb = new FallbackProvider({ chain: [broken, local] });
+    expect(await fb.complete({ system: 's', prompt: 'p1' })).toBe('ok from local');
+    expect(await fb.complete({ system: 's', prompt: 'p2' })).toBe('ok from local');
+    expect(brokenCalls).toBe(1);
+  });
+
+  it('catches leaked internal message IDs in Speaker and fixes Parakeet vocabulary', () => {
+    const fails = verifySpokenReply('The experience layer is in msg 2458.', []);
+    expect(fails.some((f) => /internal message number/i.test(f))).toBe(true);
+    expect(verifySpokenReply('The experience layer is in your earlier sermon note.', [])).toEqual([]);
+
+    expect(applyVoiceVocabulary('Check D3 code and Cocovo and Toon Twist for jasonhpiano')).toBe(
+      'Check T3 Code and Kokoro and TuneTwist for example-handle',
+    );
+  });
+
+  it('allows sqlite3 -readonly SELECT queries and blocks mutating sqlite3 commands', () => {
+    expect(isReadOnlyShellCommand('sqlite3 -readonly ~/Library/Application\\ Support/Knowledge/knowledgeC.db "SELECT ZVALUESTRING FROM ZOBJECT LIMIT 5"')).toBe(true);
+    expect(isReadOnlyShellCommand('sqlite3 ~/Library/Application\\ Support/Knowledge/knowledgeC.db "SELECT 1"')).toBe(false);
+    expect(isReadOnlyShellCommand('sqlite3 -readonly test.db "DELETE FROM ZOBJECT"')).toBe(false);
   });
 });

@@ -44,6 +44,7 @@ const GIT_READ_ONLY_SUBCOMMANDS = new Set(['status', 'log', 'diff', 'show', 'rev
 
 const FIND_MUTATING_FLAGS = /\s-(?:delete|exec|execdir|ok|okdir|fprint|fls)\b/;
 const SED_INPLACE_FLAG = /\s-(?:i|I)(?:\b|\S)/;
+const SQLITE_MUTATING_SQL = /\b(?:insert|update|delete|drop|alter|create|replace|attach|detach|vacuum|reindex|pragma)\b/i;
 
 function splitSafeChain(cmd: string): string[] | null {
   // Split on top-level | or && (ignoring quoted strings); reject ||, ;, &, newlines.
@@ -99,6 +100,9 @@ function isSegmentReadOnly(seg: string): boolean {
   if (READ_ONLY_BINS.has(bin)) return true;
   if (bin === 'find') return !FIND_MUTATING_FLAGS.test(trimmed);
   if (bin === 'sed') return !SED_INPLACE_FLAG.test(trimmed);
+  if (bin === 'sqlite3') {
+    return /\s-readonly\b/.test(trimmed) && !SQLITE_MUTATING_SQL.test(trimmed);
+  }
   if (bin === 'git') {
     // Skip optional `-C <dir>` or `--no-pager` flags to find the subcommand
     let idx = 1;

@@ -87,6 +87,7 @@ export class Bouncer {
   private readonly embedder: Embedder;
   private examples: Array<{ ex: BouncerExample; vec: Vector }> = [];
   private loaded = false;
+  private personalContacts?: { mtimeMs: number; names: string[] };
   private sidecar?: {
     proc: ChildProcessWithoutNullStreams;
     pending: Array<(line: string) => void>;
@@ -301,6 +302,37 @@ export class Bouncer {
     }
   }
 
+  /** Matches personal contacts configured in `<workspaceDir>/personal-contacts.json` (array of names) so personal DMs never wake or get relayed. */
+  private async matchPersonalContact(event: LosslessEvent): Promise<string | undefined> {
+    const file = path.join(this.workspaceDir, 'personal-contacts.json');
+    try {
+      const st = await fs.stat(file);
+      if (!this.personalContacts || this.personalContacts.mtimeMs !== st.mtimeMs) {
+        const raw = JSON.parse(await fs.readFile(file, 'utf8')) as unknown;
+        const names = Array.isArray(raw)
+          ? raw.map((x) => String(x).trim().toLowerCase()).filter(Boolean)
+          : [];
+        this.personalContacts = { mtimeMs: st.mtimeMs, names };
+      }
+    } catch {
+      return undefined;
+    }
+    if (!this.personalContacts?.names.length) return undefined;
+    const meta = event.metadata ?? {};
+    const fields = [
+      event.actor,
+      typeof meta.chatTitle === 'string' ? meta.chatTitle : undefined,
+      typeof meta.chatName === 'string' ? meta.chatName : undefined,
+      typeof meta.senderName === 'string' ? meta.senderName : undefined,
+    ]
+      .filter((s): s is string => !!s && s.trim().length > 0)
+      .map((s) => s.toLowerCase());
+    for (const name of this.personalContacts.names) {
+      if (fields.some((f) => f.includes(name))) return name;
+    }
+    return undefined;
+  }
+
   /** Classifies an incoming event as SLEEP or WAKE in milliseconds at $0. */
   async decide(event: LosslessEvent): Promise<BouncerDecision> {
     const t0 = Date.now();
@@ -317,6 +349,17 @@ export class Bouncer {
     // Ambient app-switching context is logged to Memory, never wakes Rufus up.
     if (event.source === 'screen' && event.kind === 'focus') {
       return { label: 'SLEEP', confidence: 1, backend: 'rule', reason: 'ambient screen focus (memory only)', durationMs: Date.now() - t0 };
+    }
+    // Sense health flaps are recorded in senses.json and the dashboard, never worth waking an LLM.
+    if (event.source === 'system' && (event.kind === 'sense_broken' || event.kind === 'sense_recovered')) {
+      return { label: 'SLEEP', confidence: 1, backend: 'rule', reason: 'sense health transition (logged only)', durationMs: Date.now() - t0 };
+    }
+    // Personal contacts' 1:1 chats are read by the owner on his own phone — log to Memory, never wake or relay.
+    if (event.source === 'message' && event.kind === 'chat') {
+      const personal = await this.matchPersonalContact(event);
+      if (personal) {
+        return { label: 'SLEEP', confidence: 1, backend: 'rule', reason: `personal contact (${personal}) — memory only, no relay`, durationMs: Date.now() - t0 };
+      }
     }
 
     const text = Bouncer.eventToFeatureText(event);

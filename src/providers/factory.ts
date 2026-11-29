@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { ModelProvider } from '../types';
 import { ClaudeCliProvider } from './claude';
@@ -27,6 +28,11 @@ function hasBin(bin: string, fallbackPath?: string): boolean {
   }
 }
 
+function hasGeminiAuth(): boolean {
+  if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) return true;
+  return existsSync(path.join(os.homedir(), '.gemini', 'oauth_creds.json'));
+}
+
 function buildOne(spec: string, opts: { workspaceDir: string; timeoutMs?: number; effort?: string }): ModelProvider | undefined {
   const s = spec.trim();
   if (!s) return undefined;
@@ -40,7 +46,7 @@ function buildOne(spec: string, opts: { workspaceDir: string; timeoutMs?: number
     });
   }
   if (s === 'gemini' || s.startsWith('gemini:')) {
-    if (!hasBin('gemini', '/opt/homebrew/bin/gemini')) return undefined;
+    if (!hasBin('gemini', '/opt/homebrew/bin/gemini') || !hasGeminiAuth()) return undefined;
     const model = s.includes(':') ? s.split(':').slice(1).join(':') : undefined;
     return new GeminiCliProvider({
       ...(model ? { model } : {}),

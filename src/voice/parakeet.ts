@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,42 @@ import { promisify } from 'node:util';
 import { TranscribeModel } from 'transcribe-cpp';
 
 const execFileAsync = promisify(execFile);
+
+/** Default sound-alike corrections for Parakeet STT on the owner's recurring names and tools. */
+const DEFAULT_VOICE_VOCAB: Array<[RegExp, string]> = [
+  [/\bD3\s*code\b/gi, 'T3 Code'],
+  [/\bT3\s*code\b/g, 'T3 Code'],
+  [/\b(?:cocovo|cocobro|cokoro|kokovo)\b/gi, 'Kokoro'],
+  [/\btoon\s*twist\b/gi, 'TuneTwist'],
+  [/\btune\s*twist\b/gi, 'TuneTwist'],
+  [/\bjasonhpiano\b/gi, 'example-handle'],
+  [/\bJason\s+H\.?\s+Piano\b/gi, 'Jayson H Piano'],
+  [/\bJ\s*Bots?\b/gi, 'JBots'],
+  [/\bclaud\b/gi, 'Claude'],
+  [/\bHeartland\b/g, 'Hartland'],
+];
+
+/** Applies built-in + optional `<workspaceDir>/voice-vocab.json` (Record<string, string>) name corrections to a raw transcript. */
+export function applyVoiceVocabulary(text: string, workspaceDir = path.join(os.homedir(), '.rufus-v2')): string {
+  let out = text;
+  for (const [pattern, replacement] of DEFAULT_VOICE_VOCAB) {
+    out = out.replace(pattern, replacement);
+  }
+  const customPath = path.join(workspaceDir, 'voice-vocab.json');
+  if (existsSync(customPath)) {
+    try {
+      const custom = JSON.parse(readFileSync(customPath, 'utf8')) as Record<string, string>;
+      for (const [wrong, right] of Object.entries(custom)) {
+        if (!wrong.trim() || typeof right !== 'string') continue;
+        const escaped = wrong.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        out = out.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), right);
+      }
+    } catch {
+      /* ignore invalid custom vocab */
+    }
+  }
+  return out;
+}
 
 /** Finds an already-downloaded local Parakeet GGUF model (env override, ~/.rufus-v2/models, or ~/.t3/userdata/speech/models). */
 export function findParakeetModel(home = os.homedir()): string | undefined {
@@ -57,7 +93,8 @@ export async function transcribeWithParakeet(audioPath: string, modelPath = find
       const chunk = (res.text ?? '').replace(/\s+/g, ' ').trim();
       if (chunk) parts.push(chunk);
     }
-    const text = parts.join(' ').replace(/\s+/g, ' ').trim();
+    const rawText = parts.join(' ').replace(/\s+/g, ' ').trim();
+    const text = applyVoiceVocabulary(rawText);
     return { text, durationMs: Date.now() - started, modelPath };
   } finally {
     model.dispose();

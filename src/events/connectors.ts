@@ -189,7 +189,7 @@ export function beeperConnector(opts: {
   const now = opts.now ?? (() => new Date());
   const store = senseState(opts.statePath, () => ({ since: now().toISOString(), cursors: {} as Record<string, string> }));
   const getJson = async <T>(p: string): Promise<T> => {
-    const res = await fetch(`${base}${p}`, { headers, signal: AbortSignal.timeout(10_000) });
+    const res = await fetch(`${base}${p}`, { headers, signal: AbortSignal.timeout(25_000) });
     if (!res.ok) throw new Error(`Beeper ${p.split('?')[0]} -> ${res.status}`);
     return (await res.json()) as T;
   };

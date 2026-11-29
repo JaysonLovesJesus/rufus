@@ -9,7 +9,7 @@ import { assessSenses, readSensesFile } from '../events/health';
 import { genericEvent } from '../events/ingest';
 import { EventStore, provenanceOf, supersededBy } from '../events/store';
 import { WatchStore, servesGap } from '../events/watches';
-import { GapStore } from '../gaps/store';
+import { GapStore, needsNextMove } from '../gaps/store';
 import type { BrainStateName } from '../brains/states';
 import { OUTLINE_ITEMS, runOutlineChecks } from './outline';
 
@@ -189,7 +189,7 @@ export async function verifyAllParts(opts: { workspaceDir: string; pythonPath?: 
 
   // 10. Sleep (live invariant)
   await live(10, 'Every live gap has a next move in motion', async () => {
-    const gaps = await new GapStore(dir).unclosed();
+    const gaps = (await new GapStore(dir).unclosed()).filter(needsNextMove);
     const active = await new WatchStore(dir).active();
     const stranded = gaps.filter((g) => !active.some((w) => servesGap(w, g.id)));
     return {
