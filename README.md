@@ -1,81 +1,101 @@
 # Rufus
 
-**A personal AI chief of staff combining deterministic code, local ML, and LLMs to be fast, cheap, honest, and reliable.**
+A personal AI assistant that runs quietly on your Mac, watches the channels that matter to you, handles routine work on its own, and only interrupts you when you're actually needed.
 
 ---
 
-## Why Rufus Exists
+## What Rufus does
 
-Most personal AI bots are just a giant prompt taped to a chat box. You ask them to run your life, and for the first ten minutes it feels like magic — until they burn credits checking things you don't care about, quietly hallucinate that they finished a task they never touched, or forget a preference you told them three days ago.
+Most AI assistants sit idle until you open a chat box and paste context in. Rufus runs in the background as a daemon on your machine:
 
-Rufus takes a different approach: **force code and AI to do what each one is actually good at.**
-
-- **Reliable.** Anything repeatable lives in a small, self-tested script — not a wish in a system prompt.
-- **Honest.** Every action produces a real receipt from code, and every wake is recorded in a flight recorder. Rufus can't bluff that something happened when it didn't.
-- **Fast and cheap.** A tiny local neural model guards the door in milliseconds on your own machine, so the big reasoning model only wakes up when something actually matters.
-- **Learns your real life.** Your pushbacks, skips, approvals, and idle wakes retrain the local bouncer and sharpen modular skills — without turning your prompt into a bloated wall of text.
-- **Feels like one mind, not a chatbot.** Rufus wakes on his own, works across turns, folds in new messages as you send them, edits his own messages if he misses something, and goes back to sleep when he's done.
+- **Watches your world.** Reads incoming Telegram messages (including voice notes), Beeper chats, Gmail, Calendar, browser activity, and local repos.
+- **Ignores noise.** A fast local filter runs on your Mac and drops routine chatter in milliseconds, so the main AI model only wakes up when something actually matters.
+- **Tracks real goals.** Everything Rufus does is tied to an open goal — something you want done that isn't done yet. When he finishes a turn, he schedules his next check and goes back to sleep.
+- **Asks before risky moves.** Every tool has a trust level (do quietly, do and report, or draft and ask first). Anything risky waits for your yes.
+- **Shows his receipts.** Every action runs real code and logs what actually happened, so Rufus can't claim he sent an email or updated a file when he didn't.
 
 ---
 
-## How It Works
-
-Everything Rufus does serves a **gap**: what you want true minus what is true now. The full design, item by item, is in [`docs/OUTLINE.md`](docs/OUTLINE.md), and `pnpm rufus verify` measures the code against it.
-
-### 1. Waiting Mode (Local & Instant)
-Messages (text, voice notes, replies, reactions, captions), emails, calendar changes, and files flow into one lossless event stream. A lightweight local **SetFit** model (a tiny sentence transformer + classifier head) classifies every incoming event in milliseconds: **`SLEEP`** or **`WAKE`**.
-
-Every time you push back on a nudge, skip an item, approve a change, or the reasoning model wakes up and immediately decides to sleep, Rufus logs a training example. Over time, the bouncer learns your exact bar for what's worth interrupting you.
-
-### 2. Awake Mode (A Turn-Based Loop)
-When something deserves real thought, one reasoning model wakes up with fresh context, relevant embedded memories, and the top relevant tools and skills.
-
-It picks **one** action and the gap it serves, then switches **off** while deterministic code executes it and hands back an immutable **Receipt** (exact pass/fail, real changes made, and raw output). On the next turn, the model wakes up with that Receipt and decides what to do next — until it calls **`sleep`**.
-
-### 3. Packaged Scripts (`tools/<id>/`)
-Every capability — built-in or created by Rufus himself — is a clean, self-contained package:
+## How it works
 
 ```text
-tools/<id>/
-  tool.json    # Description, when-to-use conditions (embedded), schema, approval gate
-  run.mjs      # Deterministic code returning { ok, summary, changes, data }
-  test.mjs     # Must pass (plus an engine contract check) before activation
-  stats.json   # Automatic usage and failure tracking
+Senses (Messages, Email, Calendar, Repos)
+   ↓
+Bouncer (filters noise locally in milliseconds)
+   ↓
+Decide (wakes up, picks one move at a time, reads real tool results)
+   ↓
+Tools & Trust Gate (runs safe tools, holds risky ones for your yes)
+   ↓
+Sleep (schedules next check and turns off)
 ```
 
-### 4. A Pure, Fresh-Context Speaker
-When it's time to talk to you, a fast speaker model receives only **why** Rufus is messaging you (`purpose`), the clean **Receipts** from code, and your personal `VOICE.md` — checked by a fast code gate so nothing unverified slips through.
+- **Tools live as small self-tested folders** (`tools/<id>/` with `tool.json`, `run.mjs`, and `test.mjs`). Rufus can even write and test new tools for himself, subject to your approval.
+- **Talking to you is a separate step.** When Rufus messages you, a dedicated speaker step turns his intent and tool receipts into a short, human message in your preferred tone (`VOICE.md`).
+- **Everything stays on your machine.** Your workspace (`~/.rufus-v2` by default) stores goals, scheduled checks, approvals, memory, and full wake logs as plain local files.
 
-### 5. Full Transparency (`wakes.jsonl`)
-Every wake saves its complete turn-by-turn transcript. Run `pnpm rufus stats` for a live scorecard (wasted wake rate, tool success rate, approval rate, average speed) or `pnpm rufus verify --live` to replay real owner messages through the real model.
+For the full technical design, see [`docs/OUTLINE.md`](docs/OUTLINE.md).
 
 ---
 
-## Getting Started
+## Live dashboard
 
-Requires **Node.js 20+** and [Claude CLI](https://docs.anthropic.com/en/docs/claude-code) (or any custom `ModelProvider`).
+Run the local dashboard to see what Rufus is doing without digging through logs:
+
+```bash
+pnpm rufus dashboard --open
+```
+
+It runs on `http://127.0.0.1:4747` (local machine only) and lets you:
+
+- Trace any wake on the timeline right onto the system flow diagram.
+- Inspect every turn of a wake — including the exact intent sent to the speaker vs. the message actually sent to you.
+- Review and approve or dismiss pending goals and actions.
+- Check sense health, recent Bouncer decisions, upcoming scheduled checks, and 24-hour model spend.
+
+---
+
+## Getting started
+
+Requires **Node.js 20+**, `pnpm`, and the [Claude CLI](https://docs.anthropic.com/en/docs/claude-code) (or another configured model provider).
 
 ```bash
 git clone https://github.com/JaysonLovesJesus/rufus.git
 cd rufus
 pnpm install
 
-# Initialize your local workspace (~/.rufus-v2 by default)
+# Create your local workspace (~/.rufus-v2)
 pnpm rufus init
 
-# See loaded tools
-pnpm rufus tools
-
-# Wake Rufus from your terminal
+# Try a single wake from your terminal
 pnpm rufus wake "What is on my schedule today?"
 
-# Run continuously (connects to Telegram when TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID are set)
+# Run continuously in the background
+# (Connects to Telegram when TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are set)
 pnpm rufus start
 ```
 
-### Local SetFit Bouncer (Optional — Recommended)
+---
 
-Out of the box, Rufus uses a zero-dependency local prototype classifier. To enable the real SetFit neural bouncer (~10 ms per event on Apple Silicon):
+## Useful commands
+
+| Command | What it does |
+| --- | --- |
+| `pnpm rufus start` | Run Rufus continuously |
+| `pnpm rufus start --shadow` | Dry-run mode — logs decisions without sending messages |
+| `pnpm rufus wake "<message>"` | Trigger one wake manually from the terminal |
+| `pnpm rufus dashboard --open` | Open the local web dashboard (`127.0.0.1:4747`) |
+| `pnpm rufus stats` | Print recent wake, tool, and speed metrics |
+| `pnpm rufus tools` | List loaded tools and their status |
+| `pnpm rufus promote` | Verify a commit, restart the daemon on it, and roll back if `/health` fails |
+| `pnpm check` | Run typecheck, unit tests, and outline verification |
+| `pnpm rufus help` | Show all CLI commands |
+
+---
+
+## Optional: faster local bouncer (SetFit)
+
+Out of the box, Rufus uses a zero-dependency local classifier. If you want the faster neural bouncer (~10 ms per event on Apple Silicon) trained from your own approvals and skips:
 
 ```bash
 uv venv --python 3.12 ~/.rufus-v2/setfit-venv
@@ -83,22 +103,6 @@ uv pip install --python ~/.rufus-v2/setfit-venv/bin/python setfit scikit-learn
 
 pnpm rufus bouncer train
 pnpm rufus bouncer test "Production deploy failed on main"
-```
-
-### Commands
-
-```bash
-pnpm typecheck              # TypeScript check
-pnpm test                   # Run all test suites
-pnpm check                  # Typecheck + tests + rufus verify (run before committing)
-pnpm rufus help             # Every command
-pnpm rufus start --shadow   # Shadow mode (log decisions without sending)
-pnpm rufus stats            # Live outcome scorecard
-pnpm rufus verify           # Measure the code against docs/OUTLINE.md (sends nothing)
-pnpm rufus verify --live    # Replay real owner messages through the real model on a workspace copy
-pnpm rufus promote          # Check a commit, run the daemon from it, roll back if /health fails
-pnpm rufus dashboard --open # Read-only local dashboard
-pnpm rufus bouncer status   # Training example counts (SLEEP vs WAKE)
 ```
 
 ---

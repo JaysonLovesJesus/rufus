@@ -849,7 +849,7 @@ export class DashboardData {
       thought: t.thought,
       gapId: t.gapId,
       toolId: t.toolId,
-      input: trimDeep(t.input ?? {}),
+      input: trimDeep(t.input ?? {}, 4000),
       receipt: {
         status: r.status,
         effect: r.effect,

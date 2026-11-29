@@ -2,6 +2,8 @@ import { watch as fsWatch, promises as fs, type FSWatcher } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { GapStore } from '../gaps/store';
+import { ApprovalStore } from '../scripts/approvals';
 import { DashboardData } from './data';
 
 /**
@@ -131,13 +133,46 @@ export async function startDashboard(opts: DashboardOptions): Promise<DashboardS
         res.end('Forbidden');
         return;
       }
-      if (req.method !== 'GET' && req.method !== 'HEAD') {
-        res.writeHead(405, { allow: 'GET' });
+      const url = new URL(req.url || '/', `http://${host}`);
+      const p = url.pathname;
+
+      // Safe loopback-only owner actions from the dashboard UI (approve/drop proposed gaps, dismiss pending approvals)
+      if (req.method === 'POST') {
+        const origin = req.headers.origin;
+        if (origin && !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(origin)) {
+          return sendJson(res, 403, { error: 'forbidden origin' });
+        }
+        const gapMatch = /^\/api\/gaps\/([\w-]+)\/(approve|drop)$/.exec(p);
+        if (gapMatch) {
+          const [, id, action] = gapMatch;
+          const store = new GapStore(opts.workspaceDir);
+          if (action === 'approve') {
+            const g = await store.approve(id!);
+            changed('gaps.json');
+            return g ? sendJson(res, 200, { ok: true, gap: g }) : sendJson(res, 404, { error: 'gap not found' });
+          }
+          const g = await store.update(id!, { status: 'dropped' });
+          changed('gaps.json');
+          return g ? sendJson(res, 200, { ok: true, gap: g }) : sendJson(res, 404, { error: 'gap not found' });
+        }
+        const apprMatch = /^\/api\/approvals\/([\w-]+)\/deny$/.exec(p);
+        if (apprMatch) {
+          const [, id] = apprMatch;
+          const store = new ApprovalStore(opts.workspaceDir);
+          const removed = await store.take(id!);
+          changed('approvals.json');
+          return removed ? sendJson(res, 200, { ok: true, id }) : sendJson(res, 404, { error: 'approval not found' });
+        }
+        res.writeHead(405, { allow: 'GET, POST' });
         res.end();
         return;
       }
-      const url = new URL(req.url || '/', `http://${host}`);
-      const p = url.pathname;
+
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { allow: 'GET, POST' });
+        res.end();
+        return;
+      }
 
       if (p === '/api/snapshot') return sendJson(res, 200, await data.snapshot());
       if (p === '/api/timeline') return sendJson(res, 200, await data.timeline(Number(url.searchParams.get('hours') ?? 24)));

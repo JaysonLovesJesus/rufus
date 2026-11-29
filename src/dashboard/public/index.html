@@ -10,110 +10,212 @@
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to content</a>
-
-  <header class="rail" id="rail">
-    <a class="wordmark" href="#top">Rufus</a>
-    <span class="rail-state" id="railState"></span>
-    <span class="rail-item" id="daemon"></span>
-    <span class="rail-item credits" id="credits"></span>
-    <span class="rail-spacer"></span>
-    <button class="rail-needs" id="needsChip" type="button" hidden></button>
-    <span class="rail-clock num" id="clock"></span>
-    <button class="rail-btn" id="helpBtn" type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
-    <button class="rail-btn" id="themeBtn" type="button" aria-label="Switch theme" title="Switch theme (T)"></button>
-  </header>
-  <div class="banner" id="streamBanner" role="status" hidden>Live stream dropped. Reconnecting…</div>
-
-  <div class="page" id="top">
-    <section class="head" aria-label="Right now">
-      <h1 class="statement" id="statement" aria-live="polite">Reading the workspace…</h1>
-      <p class="thought" id="thought" hidden></p>
-      <p class="machine-line" id="machineLine"></p>
-      <dl class="readout" id="readout" aria-label="Last 24 hours"></dl>
-    </section>
-
-    <main id="main">
-      <section class="stage" id="stage">
-        <figure class="plate" id="plate">
-          <svg id="plateSvg" class="plate-svg" role="group" aria-label="Anatomy of Rufus: senses, memory, bouncer, gaps, desk, decide, trust gate, repeat, tools and sleep"></svg>
-          <figcaption class="plate-hint" id="plateHint">Click a part or press 1–9, 0 · Esc closes · ? for keys</figcaption>
-        </figure>
-        <aside class="sheet" id="sheet" hidden></aside>
-      </section>
-
-      <section class="lower">
-        <div class="col-gaps" id="gapsSec">
-          <div class="sec-head">
-            <h2>Gaps</h2>
-            <p class="sec-note" id="gapNote"></p>
-            <div class="sec-tools">
-              <div class="tabs" role="radiogroup" aria-label="Filter gaps" id="gapFilter">
-                <button type="button" role="radio" data-gfilter="all" aria-checked="true">All</button>
-                <button type="button" role="radio" data-gfilter="life" aria-checked="false">Life</button>
-                <button type="button" role="radio" data-gfilter="selfopt" aria-checked="false">Self-Opt</button>
-                <button type="button" role="radio" data-gfilter="proposed" aria-checked="false">Proposed</button>
-                <button type="button" role="radio" data-gfilter="done" aria-checked="false">Done</button>
-              </div>
-              <input class="search" id="gapSearch" type="search" placeholder="Search  /" aria-label="Search gaps" autocomplete="off">
-            </div>
+  <div class="app-shell" id="appShell">
+    <!-- Calm macOS Left Sidebar (Grok Bot style) -->
+    <aside class="sidebar" aria-label="Primary navigation">
+      <div class="sb-top">
+        <div class="brand">
+          <span class="brand-avatar" aria-hidden="true"></span>
+          <div class="brand-text">
+            <span class="brand-name">Rufus</span>
+            <span class="brand-status" id="statusText">Connecting…</span>
           </div>
-          <div id="gapTree"></div>
         </div>
-        <div class="col-needs" id="needsSec">
-          <div class="sec-head">
-            <h2 id="needsHead">Needs you</h2>
-          </div>
-          <div id="needs" class="needs"></div>
+        <div class="sb-icons">
+          <button class="icon-btn" id="helpBtn" type="button" aria-label="Shortcuts" title="Shortcuts (?)">?</button>
+          <button class="icon-btn" id="themeBtn" type="button" aria-label="Switch theme" title="Switch theme (T)">☀</button>
         </div>
-      </section>
+      </div>
 
-      <section class="history" id="history">
-        <div class="sec-head">
-          <h2>Timeline</h2>
-          <p class="sec-note" id="timelineNote"></p>
-          <div class="sec-tools">
-            <div class="tabs" role="radiogroup" aria-label="Time range" id="rangeSeg">
+      <div class="sb-search-wrap">
+        <input class="sb-search" id="globalSearch" type="search" placeholder="Search…  /" aria-label="Search wakes and goals" autocomplete="off">
+      </div>
+
+      <nav class="sb-nav" aria-label="Views" id="mainNav">
+        <button type="button" class="nav-item" data-nav="overview" aria-current="page">
+          <span class="nav-dot sky"></span>
+          <span class="nav-body">
+            <span class="nav-title">Overview</span>
+            <span class="nav-sub" id="navOverviewSub">Flow &amp; timeline</span>
+          </span>
+        </button>
+
+        <button type="button" class="nav-item" data-nav="needs">
+          <span class="nav-dot tangerine"></span>
+          <span class="nav-body">
+            <span class="nav-title">Needs you</span>
+            <span class="nav-sub" id="navNeedsSub">Approvals &amp; proposals</span>
+          </span>
+          <span class="nav-count warn" id="navNeedsCount" hidden>0</span>
+        </button>
+
+        <button type="button" class="nav-item" data-nav="wakes">
+          <span class="nav-dot mint"></span>
+          <span class="nav-body">
+            <span class="nav-title">Wakes</span>
+            <span class="nav-sub" id="navWakesSub">Intent, sent &amp; spend</span>
+          </span>
+          <span class="nav-count" id="navWakesCount">0</span>
+        </button>
+
+        <button type="button" class="nav-item" data-nav="goals">
+          <span class="nav-dot periwinkle"></span>
+          <span class="nav-body">
+            <span class="nav-title">Goals</span>
+            <span class="nav-sub" id="navGoalsSub">Open &amp; scheduled</span>
+          </span>
+          <span class="nav-count" id="navGoalsCount">0</span>
+        </button>
+
+        <button type="button" class="nav-item" data-nav="system">
+          <span class="nav-dot" id="navSystemDot"></span>
+          <span class="nav-body">
+            <span class="nav-title">System</span>
+            <span class="nav-sub" id="navSystemSub">Senses, bouncer &amp; tools</span>
+          </span>
+        </button>
+      </nav>
+
+      <div class="sb-foot" id="sbFoot">
+        <span class="dot" id="daemonDot"></span>
+        <span id="footText">Local · 127.0.0.1</span>
+      </div>
+    </aside>
+
+    <!-- Main Focused Workspace -->
+    <main class="main-stage" id="main">
+      <div class="banner" id="streamBanner" role="status" hidden>Live connection paused. Reconnecting…</div>
+
+      <!-- VIEW 1: OVERVIEW (Flow Diagram + Coupled Timeline + Inline Reader) -->
+      <section class="view" id="view-overview">
+        <header class="view-head">
+          <div class="view-head-text">
+            <h1 class="hero-title" id="statement" aria-live="polite">Reading workspace…</h1>
+            <p class="hero-sub" id="subtitle"></p>
+          </div>
+          <div class="view-head-actions">
+            <div class="seg" role="radiogroup" aria-label="Time range" id="rangeSeg">
               <button type="button" role="radio" data-hours="6" aria-checked="false">6h</button>
               <button type="button" role="radio" data-hours="24" aria-checked="true">24h</button>
               <button type="button" role="radio" data-hours="72" aria-checked="false">3d</button>
             </div>
-          </div>
-        </div>
-        <div id="timeline" class="timeline"></div>
-
-        <div class="sec-head wakes-head">
-          <h2>Wake log</h2>
-          <div class="sec-tools">
-            <div class="tabs" role="radiogroup" aria-label="Which wakes" id="wakeFilter">
-              <button type="button" role="radio" data-filter="acted" aria-checked="true">When he acted</button>
-              <button type="button" role="radio" data-filter="crashed" aria-checked="false">Issues</button>
-              <button type="button" role="radio" data-filter="all" aria-checked="false">All</button>
+            <div class="seg" role="radiogroup" aria-label="Filter timeline" id="tlFilter">
+              <button type="button" role="radio" data-tl="all" aria-checked="true">All</button>
+              <button type="button" role="radio" data-tl="sent" aria-checked="false">Sent</button>
+              <button type="button" role="radio" data-tl="acted" aria-checked="false">Acted</button>
+              <button type="button" role="radio" data-tl="issues" aria-checked="false">Issues</button>
             </div>
-            <input class="search" id="wakeSearch" type="search" placeholder="Search wakes" aria-label="Search wakes" autocomplete="off">
           </div>
+        </header>
+
+        <div class="view-scroll" id="overviewScroll">
+          <div class="model-card" id="modelCard">
+            <div class="diagram-wrap">
+              <svg id="plateSvg" class="plate-svg" viewBox="0 0 1080 284" role="group" aria-label="How Rufus works: Senses, Bouncer, Decide, Tools, Trust, Sleep, Memory, and Goals"></svg>
+            </div>
+            <div class="timeline-dock">
+              <div class="timeline-head">
+                <span class="timeline-label" id="timelineLabel">Last 24 hours</span>
+                <div class="timeline-legend">
+                  <span class="leg"><i class="sw sent"></i>Replied</span>
+                  <span class="leg"><i class="sw acted"></i>Acted</span>
+                  <span class="leg"><i class="sw quiet"></i>Checked</span>
+                  <span class="leg"><i class="sw issue"></i>Issue</span>
+                </div>
+              </div>
+              <div class="timeline-track" id="timelineTrack" aria-label="Wake timeline"></div>
+              <div class="timeline-axis" id="timelineAxis"></div>
+            </div>
+          </div>
+
+          <!-- Spacious Inline Inspector (never a cramped overlay!) -->
+          <div class="inline-reader" id="overviewReader"></div>
         </div>
-        <ol id="wakeList" class="wake-list"></ol>
+      </section>
+
+      <!-- VIEW 2: NEEDS YOU (Master-Detail) -->
+      <section class="view split-view" id="view-needs" hidden>
+        <div class="list-pane">
+          <header class="pane-head">
+            <h1>Needs you</h1>
+            <div class="seg sm" role="radiogroup" aria-label="Filter items" id="needsFilter">
+              <button type="button" role="radio" data-nfilter="all" aria-checked="true">All</button>
+              <button type="button" role="radio" data-nfilter="approvals" aria-checked="false">Approvals</button>
+              <button type="button" role="radio" data-nfilter="proposed" aria-checked="false">Proposed</button>
+            </div>
+          </header>
+          <div class="pane-list" id="needsList"></div>
+        </div>
+        <div class="detail-pane" id="needsDetail"></div>
+      </section>
+
+      <!-- VIEW 3: WAKES (Master-Detail — 1-click Intent vs Sent!) -->
+      <section class="view split-view" id="view-wakes" hidden>
+        <div class="list-pane">
+          <header class="pane-head">
+            <h1>Wakes</h1>
+            <div class="seg sm" role="radiogroup" aria-label="Filter wakes" id="wakeFilter">
+              <button type="button" role="radio" data-wfilter="sent" aria-checked="true">Sent</button>
+              <button type="button" role="radio" data-wfilter="acted" aria-checked="false">Acted</button>
+              <button type="button" role="radio" data-wfilter="expensive" aria-checked="false">Costliest</button>
+              <button type="button" role="radio" data-wfilter="issues" aria-checked="false">Issues</button>
+              <button type="button" role="radio" data-wfilter="all" aria-checked="false">All</button>
+            </div>
+          </header>
+          <div class="pane-list" id="wakesList"></div>
+        </div>
+        <div class="detail-pane" id="wakesDetail"></div>
+      </section>
+
+      <!-- VIEW 4: GOALS (Master-Detail) -->
+      <section class="view split-view" id="view-goals" hidden>
+        <div class="list-pane">
+          <header class="pane-head">
+            <h1>Goals</h1>
+            <div class="seg sm" role="radiogroup" aria-label="Filter goals" id="gapFilter">
+              <button type="button" role="radio" data-gfilter="open" aria-checked="true">Open</button>
+              <button type="button" role="radio" data-gfilter="waiting" aria-checked="false">Waiting</button>
+              <button type="button" role="radio" data-gfilter="proposed" aria-checked="false">Proposed</button>
+              <button type="button" role="radio" data-gfilter="done" aria-checked="false">Done</button>
+            </div>
+          </header>
+          <div class="pane-list" id="goalsList"></div>
+        </div>
+        <div class="detail-pane" id="goalsDetail"></div>
+      </section>
+
+      <!-- VIEW 5: SYSTEM (Senses, Bouncer, Schedule, Tools) -->
+      <section class="view" id="view-system" hidden>
+        <header class="view-head">
+          <div class="view-head-text">
+            <h1 class="hero-title">System</h1>
+            <p class="hero-sub" id="systemSub">Senses, bouncer decisions, upcoming schedule, and tools</p>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="System section" id="sysFilter">
+            <button type="button" role="radio" data-sys="senses" aria-checked="true">Senses</button>
+            <button type="button" role="radio" data-sys="bouncer" aria-checked="false">Bouncer</button>
+            <button type="button" role="radio" data-sys="schedule" aria-checked="false">Schedule</button>
+            <button type="button" role="radio" data-sys="tools" aria-checked="false">Tools</button>
+          </div>
+        </header>
+        <div class="view-scroll" id="systemBody"></div>
       </section>
     </main>
-
-    <footer class="foot" id="foot"></footer>
   </div>
 
+  <!-- Shortcuts Modal -->
   <div class="help" id="help" hidden role="dialog" aria-modal="true" aria-labelledby="helpTitle">
     <div class="help-card">
-      <h2 id="helpTitle">Keys</h2>
+      <div class="help-head">
+        <h2 id="helpTitle">Keyboard shortcuts</h2>
+        <button class="icon-btn" id="helpClose" type="button" aria-label="Close">×</button>
+      </div>
       <dl>
-        <dt><kbd>1</kbd>–<kbd>9</kbd> <kbd>0</kbd></dt><dd>Inspect a part</dd>
-        <dt><kbd>Esc</kbd></dt><dd>Close the panel</dd>
-        <dt><kbd>Space</kbd></dt><dd>Play / pause a wake</dd>
-        <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Step one turn</dd>
-        <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Slower / faster</dd>
-        <dt><kbd>L</kbd></dt><dd>Follow the live wake</dd>
-        <dt><kbd>G</kbd></dt><dd>Jump to gaps</dd>
-        <dt><kbd>N</kbd></dt><dd>Jump to needs you</dd>
-        <dt><kbd>/</kbd></dt><dd>Search gaps</dd>
-        <dt><kbd>T</kbd></dt><dd>Light / dark</dd>
+        <dt><kbd>1</kbd>–<kbd>5</kbd></dt><dd>Switch sidebar view</dd>
+        <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Step wakes on timeline</dd>
+        <dt><kbd>/</kbd></dt><dd>Search wakes &amp; goals</dd>
+        <dt><kbd>T</kbd></dt><dd>Switch light / dark theme</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Close modal / clear selection</dd>
       </dl>
     </div>
   </div>
