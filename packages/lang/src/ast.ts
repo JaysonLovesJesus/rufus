@@ -43,7 +43,24 @@ export interface Program {
   decls: Decl[];
 }
 
-export type Decl = StructDecl | SpecDecl | ToolDecl | FnDecl;
+export type Decl = StructDecl | SpecDecl | ToolDecl | FnDecl | ImportDecl | LetStmt;
+
+/** `import def, * as ns from "x";` or `import def, { a, b as c } from "x";` */
+export interface ImportDecl {
+  kind: 'ImportDecl';
+  /** Module specifier: `node:*`, an npm package, or a JS / `.rf` path. */
+  source: string;
+  defaultName?: string;
+  namespace?: string;
+  named: ImportSpecifier[];
+  span: Span;
+}
+
+export interface ImportSpecifier {
+  imported: string;
+  local: string;
+  span: Span;
+}
 
 export interface FieldDecl {
   name: string;
@@ -55,6 +72,7 @@ export interface StructDecl {
   kind: 'StructDecl';
   name: string;
   fields: FieldDecl[];
+  exported?: boolean;
   span: Span;
 }
 
@@ -63,6 +81,7 @@ export interface SpecDecl {
   name: string;
   meaning: string;
   whereExpr?: Expr;
+  exported?: boolean;
   span: Span;
 }
 
@@ -81,6 +100,7 @@ export interface FnDecl {
   params: FieldDecl[];
   returnType?: TypeRef;
   body: Stmt[];
+  exported?: boolean;
   span: Span;
 }
 
@@ -98,6 +118,10 @@ export type Stmt =
   | ReturnStmt
   | IfStmt
   | ForStmt
+  | WhileStmt
+  | BreakStmt
+  | ContinueStmt
+  | ThrowStmt
   | MatchStmt
   | GoStmt
   | TryCatchStmt
@@ -109,12 +133,21 @@ export interface LetStmt {
   name: string;
   type?: TypeRef;
   value: Expr;
+  /** Only meaningful on top-level declarations. */
+  exported?: boolean;
   span: Span;
 }
 
+export type AssignOp = '=' | '+=' | '-=' | '*=' | '/=' | '++' | '--';
+
 export interface AssignStmt {
   kind: 'AssignStmt';
+  /** The assigned variable, or the root variable of `target`. */
   name: string;
+  /** Set when assigning into a value: `obj.key = v`, `list[0] = v`. */
+  target?: MemberExpr | IndexExpr;
+  /** Omitted means `=`. `++` / `--` carry a literal `1` as `value`. */
+  op?: AssignOp;
   value: Expr;
   span: Span;
 }
@@ -138,6 +171,29 @@ export interface ForStmt {
   varName: string;
   iter: Expr;
   body: Stmt[];
+  span: Span;
+}
+
+export interface WhileStmt {
+  kind: 'WhileStmt';
+  cond: Expr;
+  body: Stmt[];
+  span: Span;
+}
+
+export interface BreakStmt {
+  kind: 'BreakStmt';
+  span: Span;
+}
+
+export interface ContinueStmt {
+  kind: 'ContinueStmt';
+  span: Span;
+}
+
+export interface ThrowStmt {
+  kind: 'ThrowStmt';
+  value: Expr;
   span: Span;
 }
 
@@ -167,6 +223,7 @@ export interface GoStmt {
 export interface TryCatchStmt {
   kind: 'TryCatchStmt';
   tryBody: Stmt[];
+  /** Empty string for a general `catch (err)`. */
   catchType: string;
   catchVar: string;
   catchBody: Stmt[];
@@ -193,6 +250,11 @@ export type Expr =
   | ArrayExpr
   | ObjectExpr
   | RangeExpr
+  | ArrowExpr
+  | ConditionalExpr
+  | NewExpr
+  | AwaitExpr
+  | TemplateExpr
   | IdentExpr
   | LiteralExpr;
 
@@ -233,7 +295,7 @@ export interface UnaryExpr {
 
 export interface BinaryExpr {
   kind: 'BinaryExpr';
-  op: '==' | '!=' | '<' | '<=' | '>' | '>=' | '&&' | '||' | '+' | '-' | '*' | '/';
+  op: '==' | '!=' | '<' | '<=' | '>' | '>=' | '&&' | '||' | '??' | '+' | '-' | '*' | '/' | '%';
   left: Expr;
   right: Expr;
   span: Span;
@@ -285,6 +347,49 @@ export interface RangeExpr {
   span: Span;
 }
 
+export interface ArrowParam {
+  name: string;
+  type?: TypeRef;
+  span: Span;
+}
+
+/** `x => expr`, `(a, b) => expr`, or `(a, b) => { ... }` — exactly one of `expr` / `body` is set. */
+export interface ArrowExpr {
+  kind: 'ArrowExpr';
+  params: ArrowParam[];
+  expr?: Expr;
+  body?: Stmt[];
+  span: Span;
+}
+
+export interface ConditionalExpr {
+  kind: 'ConditionalExpr';
+  cond: Expr;
+  thenExpr: Expr;
+  elseExpr: Expr;
+  span: Span;
+}
+
+export interface NewExpr {
+  kind: 'NewExpr';
+  callee: Expr;
+  args: Expr[];
+  span: Span;
+}
+
+export interface AwaitExpr {
+  kind: 'AwaitExpr';
+  expr: Expr;
+  span: Span;
+}
+
+/** Backtick string with `${expr}` interpolation. */
+export interface TemplateExpr {
+  kind: 'TemplateExpr';
+  parts: TemplatePart[];
+  span: Span;
+}
+
 export interface IdentExpr {
   kind: 'IdentExpr';
   name: string;
@@ -295,4 +400,24 @@ export interface LiteralExpr {
   kind: 'LiteralExpr';
   value: string | number | boolean | null;
   span: Span;
+}
+
+// ------------------------------------------------------------------ Traversal
+
+/**
+ * Depth-first walk over every AST node (anything carrying a string `kind`) under `root`.
+ * Return `false` from `visit` to skip that node's children.
+ */
+export function walkAst(root: unknown, visit: (node: Stmt | Expr) => boolean | void): void {
+  if (Array.isArray(root)) {
+    for (const item of root) walkAst(item, visit);
+    return;
+  }
+  if (!root || typeof root !== 'object') return;
+  if (typeof (root as { kind?: unknown }).kind === 'string') {
+    if (visit(root as Stmt | Expr) === false) return;
+  }
+  for (const [key, child] of Object.entries(root)) {
+    if (key !== 'span') walkAst(child, visit);
+  }
 }

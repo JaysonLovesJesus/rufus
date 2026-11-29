@@ -4,6 +4,7 @@
  * Produces a flat stream of positioned tokens with zero unhandled exceptions.
  * Handles `spec Name = <raw natural language> [where <expr>];` by capturing
  * the unquoted natural-language meaning as a single `SpecMeaning` token.
+ * Backtick strings become a single `Template` token holding their raw content.
  */
 
 import type { Diagnostic, Span } from './ast.js';
@@ -31,10 +32,20 @@ export type TokenKind =
   | 'true'
   | 'false'
   | 'null'
+  | 'import'
+  | 'export'
+  | 'const'
+  | 'while'
+  | 'break'
+  | 'continue'
+  | 'throw'
+  | 'new'
+  | 'await'
   // Literals & identifiers
   | 'Ident'
   | 'Number'
   | 'String'
+  | 'Template'
   | 'SpecMeaning'
   // Punctuation & delimiters
   | '('
@@ -49,6 +60,7 @@ export type TokenKind =
   | '.'
   | '..'
   | '?'
+  | '??'
   | '->'
   | '=>'
   // Operators
@@ -66,13 +78,20 @@ export type TokenKind =
   | '-'
   | '*'
   | '/'
+  | '%'
+  | '+='
+  | '-='
+  | '*='
+  | '/='
+  | '++'
+  | '--'
   // End of input
   | 'EOF';
 
 export interface Token {
   kind: TokenKind;
   value: string;
-  /** Raw content inside quotes for String tokens (preserves escapes like `\{`). */
+  /** Raw content inside quotes for String / Template tokens (preserves escapes like `\{`). */
   raw?: string;
   span: Span;
 }
@@ -112,6 +131,25 @@ const KEYWORDS = new Set<TokenKind>([
   'true',
   'false',
   'null',
+  'import',
+  'export',
+  'const',
+  'while',
+  'break',
+  'continue',
+  'throw',
+  'new',
+  'await',
+]);
+
+const TWO_CHAR_TOKENS = new Set<string>([
+  '==', '!=', '<=', '>=', '&&', '||', '->', '=>', '..',
+  '??', '+=', '-=', '*=', '/=', '++', '--',
+]);
+
+const ONE_CHAR_TOKENS = new Set<string>([
+  '(', ')', '{', '}', '[', ']', ',', ':', ';', '.', '?',
+  '=', '!', '<', '>', '+', '-', '*', '/', '%',
 ]);
 
 function isIdentStart(ch: string): boolean {
@@ -260,6 +298,50 @@ export function lex(source: string, options: LexOptions = {}): LexResult {
     );
   };
 
+  /**
+   * Consume a backtick string (cursor on the opening backtick), including nested
+   * strings and templates inside `${...}`. Returns false if it never closes.
+   */
+  const scanTemplate = (): boolean => {
+    advance(); // opening `
+    while (i < len) {
+      const c = peek();
+      if (c === '`') {
+        advance();
+        return true;
+      }
+      if (c === '\\') {
+        advance();
+        if (i < len) advance();
+        continue;
+      }
+      if (c === '$' && peek(1) === '{') {
+        advance();
+        advance();
+        let depth = 1;
+        while (i < len && depth > 0) {
+          const d = peek();
+          if (d === '`') {
+            if (!scanTemplate()) return false;
+          } else if (d === '"') {
+            advance();
+            while (i < len && peek() !== '"') {
+              if (advance() === '\\' && i < len) advance();
+            }
+            if (i < len) advance();
+          } else {
+            if (d === '{') depth++;
+            if (d === '}') depth--;
+            advance();
+          }
+        }
+        continue;
+      }
+      advance();
+    }
+    return false;
+  };
+
   while (i < len) {
     skipWhitespaceAndComments();
     if (i >= len) break;
@@ -340,6 +422,24 @@ export function lex(source: string, options: LexOptions = {}): LexResult {
       continue;
     }
 
+    // Template literal
+    if (ch === '`') {
+      const begin = i;
+      const closed = scanTemplate();
+      const raw = source.slice(begin + 1, closed ? i - 1 : i);
+      const span = makeSpan(startLine, startCol, line, col);
+      if (!closed) {
+        pushError(
+          'E0001',
+          'Unterminated template literal',
+          span,
+          'Add a closing backtick to terminate this template literal.',
+        );
+      }
+      tokens.push({ kind: 'Template', value: raw, raw, span });
+      continue;
+    }
+
     // Number literal (careful not to consume `..` range operator as decimal point)
     if (isDigit(ch)) {
       let numStr = '';
@@ -379,21 +479,11 @@ export function lex(source: string, options: LexOptions = {}): LexResult {
 
     // Two-character operators & punctuation
     const two = ch + peek(1);
-    if (
-      two === '==' ||
-      two === '!=' ||
-      two === '<=' ||
-      two === '>=' ||
-      two === '&&' ||
-      two === '||' ||
-      two === '->' ||
-      two === '=>' ||
-      two === '..'
-    ) {
+    if (TWO_CHAR_TOKENS.has(two)) {
       advance();
       advance();
       tokens.push({
-        kind: two,
+        kind: two as TokenKind,
         value: two,
         span: makeSpan(startLine, startCol, line, col),
       });
@@ -401,30 +491,10 @@ export function lex(source: string, options: LexOptions = {}): LexResult {
     }
 
     // Single-character operators & punctuation
-    if (
-      ch === '(' ||
-      ch === ')' ||
-      ch === '{' ||
-      ch === '}' ||
-      ch === '[' ||
-      ch === ']' ||
-      ch === ',' ||
-      ch === ':' ||
-      ch === ';' ||
-      ch === '.' ||
-      ch === '?' ||
-      ch === '=' ||
-      ch === '!' ||
-      ch === '<' ||
-      ch === '>' ||
-      ch === '+' ||
-      ch === '-' ||
-      ch === '*' ||
-      ch === '/'
-    ) {
+    if (ONE_CHAR_TOKENS.has(ch)) {
       advance();
       tokens.push({
-        kind: ch,
+        kind: ch as TokenKind,
         value: ch,
         span: makeSpan(startLine, startCol, line, col),
       });

@@ -97,6 +97,7 @@ Workspace data lives locally in `~/.rufus` by default (override with `--workspac
 | `pnpm lang check <file.rf>` | Parse and statically check a `.rf` file |
 | `pnpm lang compile <file.rf>` | Print the compiled JS/ESM output of a `.rf` file |
 | `pnpm lang run <file.rf> --fn <name>` | Execute a `.rf` function live on Claude |
+| `pnpm lang build <entry.rf> --out <dir>` | Compile a multi-file `.rf` project to runnable `.mjs` modules |
 | `pnpm check` | Run `tsc --noEmit` and the full Vitest suite |
 
 ---

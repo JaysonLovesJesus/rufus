@@ -12,6 +12,7 @@
  *  7. Semantic Cache + Meaning JIT
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -1763,4 +1764,81 @@ export class RufusRuntime {
       traceCount: this.trace.length,
     };
   }
+}
+
+// ============================================================================
+// 9. Active Runtime (used by compiled `.mjs` modules)
+// ============================================================================
+
+interface ActiveRuntime {
+  rt?: RufusRuntime;
+  env: Record<string, unknown>;
+}
+
+interface ActiveRuntimeState {
+  fallback: ActiveRuntime;
+  scoped: AsyncLocalStorage<ActiveRuntime>;
+}
+
+/** Kept on `globalThis` so every loaded copy of this file shares one active runtime. */
+function activeState(): ActiveRuntimeState {
+  const key = Symbol.for('rufus.rf.activeRuntime');
+  const holder = globalThis as { [key: symbol]: ActiveRuntimeState | undefined };
+  return (holder[key] ??= { fallback: { env: {} }, scoped: new AsyncLocalStorage() });
+}
+
+function activeEntry(): ActiveRuntime {
+  const state = activeState();
+  return state.scoped.getStore() ?? state.fallback;
+}
+
+/**
+ * Set the process-wide runtime (and host tool `env`) used by compiled `.rf` modules.
+ * Pass `undefined` to clear it. For concurrent runs, prefer `runWithRuntime`.
+ */
+export function setRuntime(rt: RufusRuntime | undefined, env: Record<string, unknown> = {}): void {
+  activeState().fallback = { rt, env };
+}
+
+/** Run `fn` (including everything it awaits) against `rt`, isolated from other runs. */
+export function runWithRuntime<T>(
+  rt: RufusRuntime,
+  fn: () => T,
+  env: Record<string, unknown> = activeEntry().env,
+): T {
+  return activeState().scoped.run({ rt, env }, fn);
+}
+
+export function getActiveRuntime(): RufusRuntime {
+  const { rt } = activeEntry();
+  if (!rt) {
+    throw new Error('No active Rufus runtime. Call setRuntime(rt) or runWithRuntime(rt, fn) first.');
+  }
+  return rt;
+}
+
+export function getActiveEnv(): Record<string, unknown> {
+  return activeEntry().env;
+}
+
+/** Late-bound reference to a host tool (`calendar`, `owner`, ...) resolved from the active env. */
+export function envRef(name: string): any {
+  const lookup = (): any => {
+    const value = getActiveEnv()[name];
+    if (value === undefined) {
+      throw new Error(`Host tool "${name}" is not available. Pass it via setRuntime(rt, env).`);
+    }
+    return value;
+  };
+  return new Proxy(function () {}, {
+    apply: (_target, _thisArg, args) => lookup()(...args),
+    get: (_target, prop) => {
+      if ((prop === 'then' || typeof prop === 'symbol') && getActiveEnv()[name] === undefined) {
+        return undefined;
+      }
+      const host = lookup();
+      const value = host[prop];
+      return typeof value === 'function' ? value.bind(host) : value;
+    },
+  });
 }

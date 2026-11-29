@@ -6,7 +6,10 @@
  */
 
 import type {
+  ArrowExpr,
+  ArrowParam,
   AskExpr,
+  AssignOp,
   BinaryExpr,
   Decl,
   Diagnostic,
@@ -16,20 +19,26 @@ import type {
   ForStmt,
   GoStmt,
   IfStmt,
+  ImportDecl,
+  ImportSpecifier,
   LetStmt,
   MatchArm,
   MatchStmt,
   Program,
+  NewExpr,
   ReturnStmt,
   SessionExpr,
   Span,
   SpecDecl,
   Stmt,
   StructDecl,
+  TemplateExpr,
   TemplatePart,
+  ThrowStmt,
   ToolDecl,
   TryCatchStmt,
   TypeRef,
+  WhileStmt,
 } from './ast.js';
 import { lex, type Token, type TokenKind } from './lexer.js';
 
@@ -38,7 +47,16 @@ export interface ParseResult {
   diagnostics: Diagnostic[];
 }
 
-const TOP_LEVEL_KEYWORDS = new Set<TokenKind>(['struct', 'spec', 'tool', 'fn']);
+const TOP_LEVEL_KEYWORDS = new Set<TokenKind>([
+  'struct',
+  'spec',
+  'tool',
+  'fn',
+  'import',
+  'export',
+  'let',
+  'const',
+]);
 
 const STMT_START_KEYWORDS = new Set<TokenKind>([
   'let',
@@ -52,6 +70,34 @@ const STMT_START_KEYWORDS = new Set<TokenKind>([
   'spec',
   'tool',
   'fn',
+  'const',
+  'while',
+  'break',
+  'continue',
+  'throw',
+  'import',
+  'export',
+]);
+
+const ASSIGN_OPS = new Set<TokenKind>(['=', '+=', '-=', '*=', '/=', '++', '--']);
+
+const EXPR_START_TOKENS = new Set<TokenKind>([
+  'Ident',
+  'Number',
+  'String',
+  'Template',
+  'true',
+  'false',
+  'null',
+  '(',
+  '[',
+  '{',
+  '!',
+  '-',
+  '--',
+  'ask',
+  'new',
+  'await',
 ]);
 
 const KEYWORD_AS_NAME = new Set<TokenKind>([
@@ -76,6 +122,15 @@ const KEYWORD_AS_NAME = new Set<TokenKind>([
   'true',
   'false',
   'null',
+  'import',
+  'export',
+  'const',
+  'while',
+  'break',
+  'continue',
+  'throw',
+  'new',
+  'await',
 ]);
 
 class Parser {
@@ -84,6 +139,8 @@ class Parser {
   private readonly sourceLines: string[];
   private readonly diagnostics: Diagnostic[];
   private pos = 0;
+  /** Memoized `startsTernary` answers by token position, so nesting stays cheap. */
+  private readonly ternaryAt = new Map<number, boolean>();
 
   constructor(
     tokens: Token[],
@@ -236,7 +293,7 @@ class Parser {
           'E0102',
           `Unexpected token '${bad.value || bad.kind}' at top level`,
           bad.span,
-          'Expected a top-level declaration: `struct`, `spec`, `tool`, or `fn`.',
+          'Expected a top-level declaration: `import`, `export`, `struct`, `spec`, `tool`, `fn`, `let`, or `const`.',
         );
         this.syncTopLevel();
       }
@@ -275,8 +332,116 @@ class Parser {
         return this.parseToolDecl();
       case 'fn':
         return this.parseFnDecl();
+      case 'import':
+        return this.parseImportDecl();
+      case 'export':
+        return this.parseExportDecl();
+      case 'let':
+      case 'const':
+        return this.parseLetStmt(false);
       default:
         return undefined;
+    }
+  }
+
+  private parseExportDecl(): Decl | undefined {
+    this.advance(); // 'export'
+    switch (this.peek().kind) {
+      case 'struct':
+      case 'spec':
+      case 'fn':
+      case 'let':
+      case 'const': {
+        const decl = this.parseDecl() as StructDecl | SpecDecl | FnDecl | LetStmt;
+        decl.exported = true;
+        return decl;
+      }
+      default:
+        this.error(
+          'E0119',
+          "Expected 'fn', 'struct', 'spec', 'let', or 'const' after 'export'",
+          this.peek().span,
+        );
+        return undefined;
+    }
+  }
+
+  private parseImportDecl(): ImportDecl {
+    const startTok = this.advance(); // 'import'
+    let defaultName: string | undefined;
+    let namespace: string | undefined;
+    const named: ImportSpecifier[] = [];
+
+    // `import "x";` has no clause at all
+    if (!this.check('String')) {
+      let hasMore = true;
+      if (this.check('Ident')) {
+        defaultName = this.advance().value;
+        hasMore = Boolean(this.match(','));
+      }
+      if (hasMore) {
+        if (this.match('*')) {
+          this.expectWord('as', "Expected 'as' after '*' in import");
+          namespace = this.expectIdent('namespace import name').value;
+        } else if (this.expect('{', "Expected a name, '*', or '{' after 'import'")) {
+          this.parseImportSpecifiers(named);
+        }
+      }
+      this.expectWord('from', "Expected 'from' after import names");
+    }
+
+    const sourceTok = this.expect('String', 'Expected a module path string in import');
+    const endTok = this.expect(';', "Expected ';' after import");
+    if (!sourceTok || !endTok) this.syncStmt();
+    return {
+      kind: 'ImportDecl',
+      source: sourceTok?.value ?? '',
+      ...(defaultName !== undefined ? { defaultName } : {}),
+      ...(namespace !== undefined ? { namespace } : {}),
+      named,
+      span: this.spanFrom(startTok.span, endTok?.span ?? sourceTok?.span),
+    };
+  }
+
+  private parseImportSpecifiers(named: ImportSpecifier[]): void {
+    while (!this.isAtEnd() && !this.check('}')) {
+      const tok = this.peek();
+      if (!this.isNameToken(tok) && tok.kind !== 'String') {
+        this.expectIdent('imported name');
+        break;
+      }
+      this.advance();
+      let local = tok;
+      if (this.checkWord('as')) {
+        this.advance();
+        local = this.expectIdent('import alias');
+      } else if (tok.kind !== 'Ident') {
+        this.error(
+          'E0120',
+          `Imported name '${tok.value}' needs an alias: \`${tok.value} as someName\``,
+          tok.span,
+        );
+      }
+      named.push({
+        imported: tok.value,
+        local: local.value,
+        span: this.spanFrom(tok.span, local.span),
+      });
+      if (!this.match(',')) break;
+    }
+    this.expect('}', "Expected '}' to close import names");
+  }
+
+  /** `as` and `from` are contextual words, not reserved keywords. */
+  private checkWord(word: string): boolean {
+    return this.check('Ident') && this.peek().value === word;
+  }
+
+  private expectWord(word: string, message: string): void {
+    if (this.checkWord(word)) {
+      this.advance();
+    } else {
+      this.error('E0100', message, this.peek().span);
     }
   }
 
@@ -406,7 +571,7 @@ class Parser {
   private parseFnDecl(): FnDecl {
     const startTok = this.advance(); // 'fn'
     const nameTok = this.expectIdent('function name');
-    const params = this.parseParamList(`function '${nameTok.value}'`);
+    const params = this.parseParamList(`function '${nameTok.value}'`, false);
 
     let returnType: TypeRef | undefined;
     if (this.match('->')) {
@@ -424,15 +589,21 @@ class Parser {
     };
   }
 
-  private parseParamList(context: string): FieldDecl[] {
+  /** `fn` parameters may omit `: Type` (defaults to `Any`); tool parameters may not. */
+  private parseParamList(context: string, requireType = true): FieldDecl[] {
     this.expect('(', `Expected '(' for parameter list of ${context}`);
     const params: FieldDecl[] = [];
 
     while (!this.isAtEnd() && !this.check(')')) {
       const before = this.pos;
       const paramName = this.expectIdent(`parameter in ${context}`);
-      this.expect(':', `Expected ':' after parameter '${paramName.value}'`);
-      const paramType = this.parseTypeRef();
+      let paramType: TypeRef;
+      if (!requireType && (this.check(',') || this.check(')'))) {
+        paramType = { name: 'Any', span: paramName.span };
+      } else {
+        this.expect(':', `Expected ':' after parameter '${paramName.value}'`);
+        paramType = this.parseTypeRef();
+      }
       params.push({
         name: paramName.value,
         type: paramType,
@@ -494,9 +665,8 @@ class Parser {
     while (!this.isAtEnd() && !this.check('}')) {
       const before = this.pos;
       const stmt = this.parseStmt(false);
-      if (stmt) {
-        stmts.push(stmt);
-      } else if (this.pos === before) {
+      if (this.pos === before) {
+        // Nothing was consumed (e.g. a stray `]`): skip the token so parsing always advances.
         const bad = this.advance();
         this.error(
           'E0107',
@@ -504,6 +674,8 @@ class Parser {
           bad.span,
         );
         this.syncStmt();
+      } else if (stmt) {
+        stmts.push(stmt);
       }
     }
 
@@ -520,6 +692,7 @@ class Parser {
 
     switch (tok.kind) {
       case 'let':
+      case 'const':
         return this.parseLetStmt(inMatchArm);
       case 'return':
         return this.parseReturnStmt(inMatchArm);
@@ -527,6 +700,19 @@ class Parser {
         return this.parseIfStmt();
       case 'for':
         return this.parseForStmt();
+      case 'while':
+        return this.parseWhileStmt();
+      case 'break':
+      case 'continue': {
+        this.advance();
+        this.consumeStmtEnd(inMatchArm, `Expected ';' after '${tok.kind}'`);
+        return {
+          kind: tok.kind === 'break' ? 'BreakStmt' : 'ContinueStmt',
+          span: this.spanFrom(tok.span),
+        };
+      }
+      case 'throw':
+        return this.parseThrowStmt(inMatchArm);
       case 'match':
         return this.parseMatchStmt();
       case 'go':
@@ -538,23 +724,14 @@ class Parser {
         this.advance();
         return undefined;
       default: {
-        // Assignment: `name = expr;`
-        if (tok.kind === 'Ident' && this.peek(1).kind === '=') {
-          const nameTok = this.advance();
-          this.advance(); // '='
-          const value = this.parseExpr();
-          this.consumeStmtEnd(inMatchArm, "Expected ';' after assignment");
-          return {
-            kind: 'AssignStmt',
-            name: nameTok.value,
-            value,
-            span: this.spanFrom(nameTok.span),
-          };
+        const startSpan = tok.span;
+        const expr = this.parseExpr();
+
+        if (ASSIGN_OPS.has(this.peek().kind)) {
+          return this.parseAssignRest(expr, inMatchArm);
         }
 
         // Expression statement
-        const startSpan = tok.span;
-        const expr = this.parseExpr();
         this.consumeStmtEnd(inMatchArm, "Expected ';' after expression");
         return {
           kind: 'ExprStmt',
@@ -563,6 +740,51 @@ class Parser {
         };
       }
     }
+  }
+
+  /** `target = v;`, `target += v;`, `target++;` — the cursor is on the operator. */
+  private parseAssignRest(target: Expr, inMatchArm: boolean): Stmt {
+    const opTok = this.advance();
+    const op = opTok.kind as AssignOp;
+    const value: Expr =
+      op === '++' || op === '--'
+        ? { kind: 'LiteralExpr', value: 1, span: opTok.span }
+        : this.parseExpr();
+    this.consumeStmtEnd(inMatchArm, "Expected ';' after assignment");
+
+    let root: Expr = target;
+    while (root.kind === 'MemberExpr' || root.kind === 'IndexExpr' || root.kind === 'TryUnwrapExpr') {
+      root = root.kind === 'TryUnwrapExpr' ? root.expr : root.object;
+    }
+    const assignable =
+      target.kind === 'IdentExpr' || target.kind === 'MemberExpr' || target.kind === 'IndexExpr';
+    if (!assignable) {
+      this.error('E0121', 'Invalid assignment target', target.span);
+      return { kind: 'ExprStmt', expr: target, span: this.spanFrom(target.span) };
+    }
+
+    return {
+      kind: 'AssignStmt',
+      name: root.kind === 'IdentExpr' ? root.name : '',
+      ...(target.kind !== 'IdentExpr' ? { target } : {}),
+      ...(op !== '=' ? { op } : {}),
+      value,
+      span: this.spanFrom(target.span),
+    };
+  }
+
+  private parseWhileStmt(): WhileStmt {
+    const startTok = this.advance(); // 'while'
+    const cond = this.parseExpr();
+    const body = this.parseBlock('while');
+    return { kind: 'WhileStmt', cond, body, span: this.spanFrom(startTok.span) };
+  }
+
+  private parseThrowStmt(inMatchArm: boolean): ThrowStmt {
+    const startTok = this.advance(); // 'throw'
+    const value = this.parseExpr();
+    this.consumeStmtEnd(inMatchArm, "Expected ';' after 'throw' statement");
+    return { kind: 'ThrowStmt', value, span: this.spanFrom(startTok.span) };
   }
 
   private consumeStmtEnd(inMatchArm: boolean, message: string): void {
@@ -578,8 +800,8 @@ class Parser {
   }
 
   private parseLetStmt(inMatchArm: boolean): LetStmt {
-    const startTok = this.advance(); // 'let'
-    const mutable = Boolean(this.match('mut'));
+    const startTok = this.advance(); // 'let' | 'const'
+    const mutable = startTok.kind === 'let' && Boolean(this.match('mut'));
     const nameTok = this.expectIdent('variable name');
 
     let type: TypeRef | undefined;
@@ -756,7 +978,7 @@ class Parser {
           ...(binding !== undefined ? { binding } : {}),
         };
       }
-      return { kind: 'SpecOrIdent', name: tok.value };
+      return { kind: 'SpecOrIdent', name: this.parseDottedTail(tok.value) };
     }
 
     this.error(
@@ -783,17 +1005,24 @@ class Parser {
     const tryBody = this.parseBlock('try');
     this.expect('catch', "Expected 'catch' after try block");
 
-    const catchTypeTok = this.expectIdent('catch error type');
-    this.expect('(', `Expected '(' after catch type '${catchTypeTok.value}'`);
-    const catchVarTok = this.expectIdent('catch binding variable');
-    this.expect(')', `Expected ')' after catch variable '${catchVarTok.value}'`);
+    // `catch VerifyFail(err)`, general `catch (err)`, or bare `catch`
+    let catchType = '';
+    let catchVar = '__err';
+    if (!this.check('{')) {
+      if (!this.check('(')) {
+        catchType = this.expectIdent('catch error type').value;
+      }
+      this.expect('(', `Expected '(' after 'catch${catchType ? ` ${catchType}` : ''}'`);
+      catchVar = this.expectIdent('catch binding variable').value;
+      this.expect(')', `Expected ')' after catch variable '${catchVar}'`);
+    }
 
     const catchBody = this.parseBlock('catch');
     return {
       kind: 'TryCatchStmt',
       tryBody,
-      catchType: catchTypeTok.value,
-      catchVar: catchVarTok.value,
+      catchType,
+      catchVar,
       catchBody,
       span: this.spanFrom(startTok.span),
     };
@@ -802,7 +1031,103 @@ class Parser {
   // ------------------------------------------------------------------ Expressions
 
   private parseExpr(): Expr {
-    return this.parseOr();
+    if (this.isArrowStart()) {
+      return this.parseArrowExpr();
+    }
+    return this.parseConditional();
+  }
+
+  /** `x =>` or `( ... ) =>` */
+  private isArrowStart(): boolean {
+    if (this.check('Ident')) {
+      return this.peek(1).kind === '=>';
+    }
+    if (!this.check('(')) return false;
+    let depth = 0;
+    for (let offset = 0; ; offset++) {
+      const kind = this.peek(offset).kind;
+      if (kind === 'EOF') return false;
+      if (kind === '(') depth++;
+      if (kind === ')' && --depth === 0) {
+        return this.peek(offset + 1).kind === '=>';
+      }
+    }
+  }
+
+  private parseArrowExpr(): ArrowExpr {
+    const startTok = this.peek();
+    const params: ArrowParam[] = [];
+
+    if (this.match('(')) {
+      while (!this.isAtEnd() && !this.check(')')) {
+        const nameTok = this.expectIdent('arrow function parameter');
+        const type = this.match(':') ? this.parseTypeRef() : undefined;
+        params.push({ name: nameTok.value, ...(type ? { type } : {}), span: nameTok.span });
+        if (!this.match(',')) break;
+      }
+      this.expect(')', "Expected ')' after arrow function parameters");
+    } else {
+      const nameTok = this.advance();
+      params.push({ name: nameTok.value, span: nameTok.span });
+    }
+
+    this.expect('=>', "Expected '=>' in arrow function");
+
+    if (this.check('{')) {
+      const body = this.parseBlock('arrow function');
+      return { kind: 'ArrowExpr', params, body, span: this.spanFrom(startTok.span) };
+    }
+    const expr = this.parseExpr();
+    return { kind: 'ArrowExpr', params, expr, span: this.spanFrom(startTok.span, expr.span) };
+  }
+
+  private parseConditional(): Expr {
+    const cond = this.parseNullish();
+    if (!this.match('?')) return cond;
+    const thenExpr = this.parseExpr();
+    this.expect(':', "Expected ':' in conditional expression");
+    const elseExpr = this.parseExpr();
+    return {
+      kind: 'ConditionalExpr',
+      cond,
+      thenExpr,
+      elseExpr,
+      span: this.spanFrom(cond.span, elseExpr.span),
+    };
+  }
+
+  /**
+   * `?` is both try-unwrap (`find(x)?`) and the ternary operator. It is a ternary
+   * only when a complete expression followed by `:` comes after it.
+   */
+  private startsTernary(): boolean {
+    if (!EXPR_START_TOKENS.has(this.peek(1).kind)) return false;
+    const pos = this.pos;
+    const known = this.ternaryAt.get(pos);
+    if (known !== undefined) return known;
+    const errorCount = this.diagnostics.length;
+    this.advance(); // '?'
+    this.parseExpr();
+    const result = this.diagnostics.length === errorCount && this.check(':');
+    this.pos = pos;
+    this.diagnostics.length = errorCount;
+    this.ternaryAt.set(pos, result);
+    return result;
+  }
+
+  private parseNullish(): Expr {
+    let left = this.parseOr();
+    while (this.match('??')) {
+      const right = this.parseOr();
+      left = {
+        kind: 'BinaryExpr',
+        op: '??',
+        left,
+        right,
+        span: this.spanFrom(left.span, right.span),
+      };
+    }
+    return left;
   }
 
   private parseOr(): Expr {
@@ -862,11 +1187,12 @@ class Parser {
     ) {
       if (this.match('is')) {
         const specTok = this.expectIdent('spec name after `is`');
+        const specName = this.parseDottedTail(specTok.value);
         left = {
           kind: 'IsSpecExpr',
           expr: left,
-          specName: specTok.value,
-          span: this.spanFrom(left.span, specTok.span),
+          specName,
+          span: this.spanFrom(left.span),
         };
       } else {
         const op = this.advance().kind as '<' | '<=' | '>' | '>=';
@@ -915,8 +1241,8 @@ class Parser {
 
   private parseMultiplicative(): Expr {
     let left = this.parseUnary();
-    while (this.check('*') || this.check('/')) {
-      const op = this.advance().kind as '*' | '/';
+    while (this.check('*') || this.check('/') || this.check('%')) {
+      const op = this.advance().kind as '*' | '/' | '%';
       const right = this.parseUnary();
       left = {
         kind: 'BinaryExpr',
@@ -929,7 +1255,28 @@ class Parser {
     return left;
   }
 
+  /** Consume `.segment` parts after a name: `ns.SpecName`. */
+  private parseDottedTail(head: string): string {
+    let name = head;
+    while (this.match('.')) {
+      name += '.' + this.expectIdent('qualified name').value;
+    }
+    return name;
+  }
+
   private parseUnary(): Expr {
+    if (this.check('await')) {
+      const opTok = this.advance();
+      const expr = this.parseUnary();
+      return { kind: 'AwaitExpr', expr, span: this.spanFrom(opTok.span, expr.span) };
+    }
+    if (this.check('--')) {
+      // `--x` in expression position is a double negation
+      const opTok = this.advance();
+      const expr = this.parseUnary();
+      const span = this.spanFrom(opTok.span, expr.span);
+      return { kind: 'UnaryExpr', op: '-', expr: { kind: 'UnaryExpr', op: '-', expr, span }, span };
+    }
     if (this.check('!') || this.check('-')) {
       const opTok = this.advance();
       const expr = this.parseUnary();
@@ -947,7 +1294,8 @@ class Parser {
     let expr = this.parsePrimary();
 
     while (true) {
-      if (this.match('?')) {
+      if (this.check('?') && !this.startsTernary()) {
+        this.advance();
         expr = {
           kind: 'TryUnwrapExpr',
           expr,
@@ -982,21 +1330,12 @@ class Parser {
       }
 
       if (this.match('(')) {
-        const args: Expr[] = [];
-        while (!this.isAtEnd() && !this.check(')')) {
-          const before = this.pos;
-          args.push(this.parseExpr());
-          if (!this.match(',')) {
-            break;
-          }
-          if (this.pos === before) break;
-        }
-        const closeTok = this.expect(')', "Expected ')' after call arguments");
+        const { args, closeSpan } = this.parseCallArgs();
         expr = {
           kind: 'CallExpr',
           callee: expr,
           args,
-          span: this.spanFrom(expr.span, closeTok?.span),
+          span: this.spanFrom(expr.span, closeSpan),
         };
         continue;
       }
@@ -1005,6 +1344,40 @@ class Parser {
     }
 
     return expr;
+  }
+
+  /** Parse the arguments of a call; the opening `(` is already consumed. */
+  private parseCallArgs(): { args: Expr[]; closeSpan?: Span } {
+    const args: Expr[] = [];
+    while (!this.isAtEnd() && !this.check(')')) {
+      const before = this.pos;
+      args.push(this.parseExpr());
+      if (!this.match(',')) {
+        break;
+      }
+      if (this.pos === before) break;
+    }
+    const closeTok = this.expect(')', "Expected ')' after call arguments");
+    return { args, closeSpan: closeTok?.span };
+  }
+
+  private parseNewExpr(): NewExpr {
+    const startTok = this.advance(); // 'new'
+    const headTok = this.expectIdent('constructor name after `new`');
+    let callee: Expr = { kind: 'IdentExpr', name: headTok.value, span: headTok.span };
+    while (this.match('.')) {
+      const propTok = this.isNameToken(this.peek())
+        ? this.advance()
+        : this.expectIdent('property name');
+      callee = {
+        kind: 'MemberExpr',
+        object: callee,
+        property: propTok.value,
+        span: this.spanFrom(callee.span, propTok.span),
+      };
+    }
+    const { args } = this.match('(') ? this.parseCallArgs() : { args: [] };
+    return { kind: 'NewExpr', callee, args, span: this.spanFrom(startTok.span) };
   }
 
   private parsePrimary(): Expr {
@@ -1018,6 +1391,20 @@ class Parser {
     // `Session(tier, tools: [...], max_turns: 5, max_cost: 0.50)`
     if (tok.kind === 'Ident' && tok.value === 'Session' && this.peek(1).kind === '(') {
       return this.parseSessionExpr();
+    }
+
+    if (tok.kind === 'new') {
+      return this.parseNewExpr();
+    }
+
+    if (tok.kind === 'Template') {
+      this.advance();
+      const template: TemplateExpr = {
+        kind: 'TemplateExpr',
+        parts: this.parseTemplateParts(tok, '${'),
+        span: tok.span,
+      };
+      return template;
     }
 
     // Literals
@@ -1139,7 +1526,7 @@ class Parser {
     }
 
     const strTok = this.advance();
-    const parts = this.parseTemplateParts(strTok);
+    const parts = this.parseTemplateParts(strTok, '{');
     return {
       kind: 'AskExpr',
       target,
@@ -1148,7 +1535,9 @@ class Parser {
     };
   }
 
-  private parseTemplateParts(strTok: Token): TemplatePart[] {
+  /** Split a string into text and interpolations: `{expr}` in ask prompts, `${expr}` in templates. */
+  private parseTemplateParts(strTok: Token, opener: '{' | '${'): TemplatePart[] {
+    const where = opener === '{' ? 'ask prompt' : 'template literal';
     const raw = strTok.raw ?? strTok.value;
     const parts: TemplatePart[] = [];
     let textBuf = '';
@@ -1212,22 +1601,22 @@ class Parser {
         continue;
       }
 
-      // Interpolation: `{expr}`
-      if (ch === '{') {
+      // Interpolation
+      if (raw.startsWith(opener, idx)) {
         flushText();
         const openLine = curLine;
         const openCol = curCol;
-        advanceChar(); // consume '{'
+        for (let n = 0; n < opener.length; n++) advanceChar();
 
         const exprStartLine = curLine;
         const exprStartCol = curCol;
         let depth = 1;
-        let inString = false;
+        let quote = '';
         let inner = '';
 
         while (idx < raw.length && depth > 0) {
           const c = raw[idx];
-          if (inString) {
+          if (quote) {
             if (c === '\\') {
               inner += advanceChar();
               if (idx < raw.length) {
@@ -1235,15 +1624,15 @@ class Parser {
               }
               continue;
             }
-            if (c === '"') {
-              inString = false;
+            if (c === quote) {
+              quote = '';
             }
             inner += advanceChar();
             continue;
           }
 
-          if (c === '"') {
-            inString = true;
+          if (c === '"' || c === '`') {
+            quote = c;
             inner += advanceChar();
             continue;
           }
@@ -1267,18 +1656,18 @@ class Parser {
         if (depth !== 0) {
           this.error(
             'E0114',
-            "Unclosed '{' interpolation in ask prompt",
+            `Unclosed '${opener}' interpolation in ${where}`,
             { file: this.file, line: openLine, col: openCol, endCol: openCol + 1 },
             "Close the interpolation with `}` or escape a literal brace as `\\{`.",
           );
-          textBuf += '{' + inner;
+          textBuf += opener + inner;
           continue;
         }
 
         if (inner.trim().length === 0) {
           this.error(
             'E0115',
-            'Empty interpolation `{}` in ask prompt',
+            `Empty interpolation \`${opener}}\` in ${where}`,
             { file: this.file, line: openLine, col: openCol, endCol: openCol + 2 },
           );
           continue;

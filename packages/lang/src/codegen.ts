@@ -5,29 +5,66 @@
  * - `moduleBody`: plain JS body executable via `new Function('rt', 'env', moduleBody)(rt, env)`
  * - `code`: standalone ESM module exporting `createModule(rt, env)`
  * - `diagnostics`: static checker diagnostics (`check(program)`)
+ *
+ * `compileEsm` instead emits a standalone ES module with real `import` / `export`
+ * statements whose functions pick up the active runtime from `runtime.ts`.
  */
 
-import type {
-  AskExpr,
-  CallExpr,
-  Diagnostic,
-  Expr,
-  FnDecl,
-  MatchArm,
-  Program,
-  SessionExpr,
-  SpecDecl,
-  Stmt,
-  StructDecl,
-  TypeRef,
+import {
+  walkAst,
+  type ArrowExpr,
+  type AskExpr,
+  type AssignStmt,
+  type CallExpr,
+  type Diagnostic,
+  type Expr,
+  type FnDecl,
+  type ImportDecl,
+  type LetStmt,
+  type MatchArm,
+  type Program,
+  type SessionExpr,
+  type SpecDecl,
+  type Stmt,
+  type StructDecl,
+  type TemplatePart,
+  type TypeRef,
 } from './ast';
-import { analyzeEffects, check, type EffectAnalysis } from './checker';
+import {
+  analyzeEffects,
+  check,
+  importBindings,
+  isImportedSpec,
+  isRfSpecifier,
+  type CheckOptions,
+  type EffectAnalysis,
+  type ImportBinding,
+} from './checker';
 
 export interface CompileResult {
   code: string;
   moduleBody: string;
   diagnostics: Diagnostic[];
 }
+
+export interface EsmCompileOptions extends CheckOptions {
+  /** Module specifier the output imports the runtime helpers from. */
+  runtimeImportPath: string;
+  /** Stable module name used in step ids and traces (e.g. `brains/bouncer.rf`). */
+  moduleId: string;
+  /** Map an import specifier as written to the one emitted. Defaults to `.rf` -> `.mjs`. */
+  rewriteSpecifier?: (source: string) => string;
+  /** Runtime registry names for specs/structs that would otherwise collide across modules. */
+  registryNames?: ReadonlyMap<string, string>;
+}
+
+export interface EsmCompileResult {
+  code: string;
+  diagnostics: Diagnostic[];
+}
+
+/** First words of every emitted module; `buildProject` only overwrites files that have them. */
+export const ESM_HEADER = '// Compiled from';
 
 export const DEFAULT_WRITE_TOOLS: ReadonlySet<string> = new Set([
   'calendar.update',
@@ -36,6 +73,12 @@ export const DEFAULT_WRITE_TOOLS: ReadonlySet<string> = new Set([
   'repo.apply',
   'gmail.archive',
 ]);
+
+const RESULT_HELPERS: Readonly<Record<string, string>> = {
+  Ok: '(value) => ({ ok: true, value })',
+  Err: '(error, detail) => ({ ok: false, error, detail })',
+  Stale: '(reason) => ({ ok: false, error: "Stale", reason })',
+};
 
 const BUILTIN_ENV_ROOTS: ReadonlySet<string> = new Set([
   'github',
@@ -64,15 +107,6 @@ const SYNC_CALLEES: ReadonlySet<string> = new Set([
 
 const SYNC_CALLEE_PREFIXES = ['console.', 'Math.', 'JSON.'];
 
-function formatTypeRef(t: TypeRef): string {
-  const generic =
-    t.generic && t.generic.length > 0
-      ? `<${t.generic.map(formatTypeRef).join(', ')}>`
-      : '';
-  const opt = t.optional ? '?' : '';
-  return `${t.name}${generic}${opt}`;
-}
-
 function getCalleeName(expr: Expr): string | null {
   if (expr.kind === 'IdentExpr') return expr.name;
   if (expr.kind === 'MemberExpr') {
@@ -84,6 +118,34 @@ function getCalleeName(expr: Expr): string | null {
 
 function isValidJsIdent(name: string): boolean {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name);
+}
+
+function escapeTemplateText(text: string): string {
+  return text
+    .replace(/\\/g, '\\\\')
+    .replace(/`/g, '\\`')
+    .replace(/\$\{/g, '\\${')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
+}
+
+function defaultRewrite(source: string): string {
+  return isRfSpecifier(source) ? source.replace(/\.rf$/, '.mjs') : source;
+}
+
+function emitImport(decl: ImportDecl, specifier: string): string {
+  const clauses: string[] = [];
+  if (decl.defaultName !== undefined) clauses.push(decl.defaultName);
+  if (decl.namespace !== undefined) clauses.push(`* as ${decl.namespace}`);
+  if (decl.named.length > 0) {
+    const names = decl.named.map(({ imported, local }) => {
+      if (imported === local) return local;
+      return `${isValidJsIdent(imported) ? imported : JSON.stringify(imported)} as ${local}`;
+    });
+    clauses.push(`{ ${names.join(', ')} }`);
+  }
+  const from = clauses.length > 0 ? `${clauses.join(', ')} from ` : '';
+  return `import ${from}${JSON.stringify(specifier)};`;
 }
 
 function isSyncCallee(calleeName: string | null): boolean {
@@ -101,16 +163,38 @@ class Codegen {
   private readonly fns: FnDecl[] = [];
   private readonly extraEnvRoots = new Set<string>();
   private readonly standaloneTools = new Set<string>();
+  private readonly lets: LetStmt[] = [];
+  private readonly importDecls: ImportDecl[] = [];
+  private readonly imports = new Map<string, ImportBinding>();
+  private readonly toolNames = new Set<string>();
+  /** Every identifier the program reads, used to emit only the bindings it needs. */
+  private readonly referenced = new Set<string>();
+  /** Names known to be async functions: calling one from an arrow makes the arrow async. */
+  private asyncNames = new Set<string>();
+  private readonly asyncCandidates: LetStmt[] = [];
 
   private currentFn = '<top>';
   private currentFnIsVoid = true;
   private inAsync = true;
-  private varTypes = new Map<string, string>();
+  private varTypes = new Map<string, TypeRef>();
   private tempCounter = 0;
+  private indent = '';
+  private insideFn = false;
+  private usesRuntime = false;
 
-  constructor(program: Program, effects: EffectAnalysis) {
+  private readonly modules: CheckOptions['modules'];
+  private readonly esm?: EsmCompileOptions;
+
+  constructor(
+    program: Program,
+    effects: EffectAnalysis,
+    options: CheckOptions = {},
+    esm?: EsmCompileOptions,
+  ) {
     this.program = program;
     this.effects = effects;
+    this.modules = options.modules;
+    this.esm = esm;
 
     for (const decl of program.decls) {
       switch (decl.kind) {
@@ -122,6 +206,8 @@ class Codegen {
           this.specNames.add(decl.name);
           break;
         case 'ToolDecl': {
+          this.toolNames.add(decl.name);
+          this.asyncNames.add(decl.name);
           const dotIdx = decl.name.indexOf('.');
           if (dotIdx > 0) {
             const root = decl.name.slice(0, dotIdx);
@@ -135,9 +221,102 @@ class Codegen {
         }
         case 'FnDecl':
           this.fns.push(decl);
+          this.asyncNames.add(decl.name);
+          break;
+        case 'LetStmt':
+          this.lets.push(decl);
+          if (decl.value.kind === 'ArrowExpr') this.asyncCandidates.push(decl);
+          break;
+        case 'ImportDecl':
+          this.importDecls.push(decl);
+          for (const [local, binding] of importBindings(decl, this.modules)) {
+            this.imports.set(local, binding);
+            if (isRfSpecifier(binding.source) && (binding.kind === 'fn' || binding.kind === 'unknown')) {
+              this.asyncNames.add(local);
+            }
+          }
           break;
       }
     }
+
+    walkAst(program.decls, (node) => {
+      if (node.kind === 'IdentExpr') this.referenced.add(node.name);
+    });
+    for (const decl of this.asyncCandidates) {
+      if (this.arrowNeedsAsync(decl.value as ArrowExpr)) this.asyncNames.add(decl.name);
+    }
+  }
+
+  // ------------------------------------------------------------------ Names
+
+  /** The expression that reaches the runtime from the code being emitted. */
+  private rt(): string {
+    if (!this.esm) return 'rt';
+    if (!this.insideFn) return '__rfRuntime()';
+    this.usesRuntime = true;
+    return '__rt';
+  }
+
+  /** `file:` metadata and step ids use a stable module name in ESM output. */
+  private sourceName(): string {
+    return this.esm?.moduleId ?? this.program.file;
+  }
+
+  private stepId(line: number, col: number): string {
+    const prefix = this.esm ? `${this.esm.moduleId}#` : '';
+    return `${prefix}${this.currentFn}:${line}:${col}`;
+  }
+
+  private registryName(name: string): string {
+    return this.esm?.registryNames?.get(name) ?? name;
+  }
+
+  private isSpecName(name: string): boolean {
+    return this.specNames.has(name) || isImportedSpec(name, this.imports, this.modules);
+  }
+
+  /** JS expression for the runtime registry name of a local or imported spec. */
+  private specNameJs(name: string): string {
+    if (!this.specNames.has(name) && this.imports.has(name.split('.')[0])) {
+      return `${name}.name`;
+    }
+    return JSON.stringify(this.registryName(name));
+  }
+
+  /** JS expression for a type string; imported specs/structs resolve to their registry names. */
+  private typeJs(type: TypeRef): string {
+    let dynamic = false;
+    const render = (t: TypeRef): Array<{ text: string } | { js: string }> => {
+      const [root, member] = t.name.split('.');
+      const binding = this.imports.get(root);
+      const isImportedType =
+        binding !== undefined &&
+        (member !== undefined
+          ? binding.kind === 'rf-namespace'
+          : binding.kind === 'spec' || binding.kind === 'struct' || binding.kind === 'unknown');
+      if (isImportedType) dynamic = true;
+      const parts: Array<{ text: string } | { js: string }> = [
+        isImportedType ? { js: `${t.name}.name` } : { text: this.registryName(t.name) },
+      ];
+      if (t.generic && t.generic.length > 0) {
+        parts.push({ text: '<' });
+        t.generic.forEach((g, i) => {
+          if (i > 0) parts.push({ text: ', ' });
+          parts.push(...render(g));
+        });
+        parts.push({ text: '>' });
+      }
+      if (t.optional) parts.push({ text: '?' });
+      return parts;
+    };
+    const parts = render(type);
+    if (!dynamic) {
+      return JSON.stringify(parts.map((p) => ('text' in p ? p.text : '')).join(''));
+    }
+    const body = parts
+      .map((p) => ('text' in p ? escapeTemplateText(p.text) : `\${${p.js}}`))
+      .join('');
+    return `\`${body}\``;
   }
 
   private nextTemp(prefix: string): string {
@@ -149,20 +328,63 @@ class Codegen {
     if (!calleeName) return false;
     if (this.effects.writeTools.has(calleeName)) return true;
     if (this.effects.readTools.has(calleeName)) return false;
+    // The module's own imports and declarations are not the host's tools.
+    const root = calleeName.split('.')[0];
+    if (this.imports.has(root) || this.lets.some((l) => l.name === root)) return false;
     return DEFAULT_WRITE_TOOLS.has(calleeName);
+  }
+
+  private isAsyncCallee(callee: Expr): boolean {
+    const name = getCalleeName(callee);
+    if (!name) return false;
+    if (this.asyncNames.has(name) || this.isWriteTool(name)) return true;
+    const [root, member] = name.split('.');
+    const binding = this.imports.get(root);
+    if (binding?.kind !== 'rf-namespace' || member === undefined) return false;
+    const kind = this.modules?.get(binding.source)?.exports.get(member);
+    return kind === undefined || kind === 'fn';
+  }
+
+  /** Arrows stay synchronous (so `map` / `filter` / `sort` work) unless they must await. */
+  private arrowNeedsAsync(arrow: ArrowExpr): boolean {
+    let needed = false;
+    walkAst([arrow.expr, arrow.body], (node) => {
+      if (node.kind === 'ArrowExpr' || node.kind === 'GoStmt') return false;
+      if (
+        node.kind === 'AskExpr' ||
+        node.kind === 'AwaitExpr' ||
+        node.kind === 'IsSpecExpr' ||
+        (node.kind === 'CallExpr' && this.isAsyncCallee(node.callee)) ||
+        (node.kind === 'MatchStmt' &&
+          node.arms.some((a) => a.pattern.kind === 'SpecOrIdent' && this.isSpecName(a.pattern.name)))
+      ) {
+        needed = true;
+      }
+      return true;
+    });
+    return needed;
   }
 
   generateModuleBody(): string {
     const lines: string[] = [];
 
+    // The module's own imports and declarations replace same-named host bindings.
+    const declared = new Set<string>([
+      ...this.imports.keys(),
+      ...this.fns.map((f) => f.name),
+      ...this.lets.map((l) => l.name),
+    ]);
+    const hostRoots = ['github', 'gmail', 'calendar', 'telegram', 'repo', 'ai'].filter(
+      (root) => !declared.has(root),
+    );
     lines.push('const __env = env ?? {};');
-    lines.push('const { github, gmail, calendar, telegram, repo, ai } = __env;');
-    lines.push('const Ok = __env.Ok ?? ((value) => ({ ok: true, value }));');
-    lines.push('const Err = __env.Err ?? ((error, detail) => ({ ok: false, error, detail }));');
-    lines.push('const Stale = __env.Stale ?? ((reason) => ({ ok: false, error: "Stale", reason }));');
+    lines.push(`const { ${hostRoots.join(', ')} } = __env;`);
+    for (const [name, js] of Object.entries(RESULT_HELPERS)) {
+      if (!declared.has(name)) lines.push(`const ${name} = __env.${name} ?? (${js});`);
+    }
 
     for (const root of this.extraEnvRoots) {
-      lines.push(`const ${root} = __env[${JSON.stringify(root)}];`);
+      if (!declared.has(root)) lines.push(`const ${root} = __env[${JSON.stringify(root)}];`);
     }
     for (const tool of this.standaloneTools) {
       lines.push(
@@ -170,29 +392,152 @@ class Codegen {
       );
     }
 
+    lines.push(...this.emitHostImports());
     lines.push('');
 
     // Register structs
-    lines.push('const __structs = {');
-    for (const st of this.structs) {
-      const fields = st.fields
-        .map((f) => `{ name: ${JSON.stringify(f.name)}, type: ${JSON.stringify(formatTypeRef(f.type))} }`)
-        .join(', ');
-      lines.push(
-        `  ${st.name}: { name: ${JSON.stringify(st.name)}, fields: [${fields}] },`,
-      );
-    }
-    lines.push('};');
+    lines.push(...this.emitStructs('const'));
     lines.push('if (typeof rt?.registerStruct === "function") {');
     lines.push('  for (const __s of Object.values(__structs)) rt.registerStruct(__s);');
     lines.push('}');
     lines.push('');
 
     // Register specs (with $0 synchronous `where` predicate if present)
-    lines.push('const __specs = {');
+    lines.push(...this.emitSpecs('const'));
+    lines.push('if (typeof rt?.registerSpec === "function") {');
+    lines.push('  for (const __sp of Object.values(__specs)) rt.registerSpec(__sp);');
+    lines.push('}');
+    lines.push('');
+
+    // Bindings for specs/structs used as values, then top-level values
+    const reserved = new Set([...BUILTIN_ENV_ROOTS, ...this.extraEnvRoots, ...this.standaloneTools]);
+    for (const [name, table] of this.typeEntries()) {
+      if (this.referenced.has(name) && !reserved.has(name)) {
+        lines.push(`const ${name} = ${table}.${name};`);
+      }
+    }
+    // `createModule` is synchronous, so top-level values are not awaited here.
+    this.inAsync = false;
+    for (const decl of this.lets) lines.push(...this.emitTopLet(decl, ''));
+
+    // Emit functions
+    for (const fn of this.fns) {
+      lines.push(...this.emitFn(fn));
+      lines.push('');
+    }
+
+    // Return exported module object
+    const exported = [
+      '__specs',
+      '__structs',
+      ...this.typeEntries()
+        .filter(([, , isExported]) => isExported)
+        .map(([name, table]) => `${name}: ${table}.${name}`),
+      ...this.lets.filter((l) => l.exported).map((l) => l.name),
+      ...this.fns.map((f) => f.name),
+    ];
+    lines.push(`return { ${exported.join(', ')} };`);
+
+    return lines.join('\n');
+  }
+
+  generateEsm(): string {
+    const esm = this.esm!;
+    const rewrite = esm.rewriteSpecifier ?? defaultRewrite;
+    const lines: string[] = [
+      `import { getActiveRuntime as __rfActiveRuntime, envRef as __rfEnvRef } from ${JSON.stringify(esm.runtimeImportPath)};`,
+    ];
+    const dependencies: string[] = [];
+    for (const decl of this.importDecls) {
+      const specifier = rewrite(decl.source);
+      lines.push(emitImport(decl, specifier));
+      if (isRfSpecifier(decl.source)) {
+        const alias = `__rfDep${dependencies.length}`;
+        lines.push(`import { __rfRegister as ${alias} } from ${JSON.stringify(specifier)};`);
+        dependencies.push(alias);
+      }
+    }
+    lines.push('');
+
+    // Host helpers and tools this module refers to without declaring or importing them
+    const declared = new Set<string>([
+      ...this.imports.keys(),
+      ...this.fns.map((f) => f.name),
+      ...this.lets.map((l) => l.name),
+      ...this.typeEntries().map(([name]) => name),
+    ]);
+    for (const [name, js] of Object.entries(RESULT_HELPERS)) {
+      if (this.referenced.has(name) && !declared.has(name)) lines.push(`const ${name} = ${js};`);
+    }
+    const envRoots = [...BUILTIN_ENV_ROOTS, ...this.extraEnvRoots, ...this.standaloneTools];
+    for (const root of new Set(envRoots)) {
+      if (root in RESULT_HELPERS || declared.has(root) || !this.referenced.has(root)) continue;
+      lines.push(`const ${root} = __rfEnvRef(${JSON.stringify(root)});`);
+    }
+    lines.push('');
+
+    lines.push(...this.emitStructs('export const'));
+    lines.push(...this.emitSpecs('export const'));
+    for (const [name, table, isExported] of this.typeEntries()) {
+      if (isExported || this.referenced.has(name)) {
+        lines.push(`${isExported ? 'export ' : ''}const ${name} = ${table}.${name};`);
+      }
+    }
+    lines.push('');
+
+    lines.push('const __rfRegistered = new WeakSet();');
+    lines.push('export function __rfRegister(rt) {');
+    lines.push('  if (__rfRegistered.has(rt)) return rt;');
+    lines.push('  __rfRegistered.add(rt);');
+    for (const alias of dependencies) lines.push(`  ${alias}(rt);`);
+    lines.push('  for (const s of Object.values(__structs)) rt.registerStruct?.(s);');
+    lines.push('  for (const s of Object.values(__specs)) rt.registerSpec?.(s);');
+    lines.push('  return rt;');
+    lines.push('}');
+    lines.push('function __rfRuntime() {');
+    lines.push('  return __rfRegister(__rfActiveRuntime());');
+    lines.push('}');
+    lines.push('');
+
+    this.inAsync = true;
+    for (const decl of this.lets) {
+      lines.push(...this.emitTopLet(decl, decl.exported ? 'export ' : ''));
+    }
+    for (const fn of this.fns) {
+      lines.push('');
+      lines.push(...this.emitFn(fn));
+    }
+
+    return lines.join('\n');
+  }
+
+  /** `[name, metadata table, exported]` for every struct and spec. */
+  private typeEntries(): Array<[string, '__structs' | '__specs', boolean]> {
+    return [
+      ...this.structs.map((s) => [s.name, '__structs', Boolean(s.exported)] as [string, '__structs', boolean]),
+      ...this.specs.map((s) => [s.name, '__specs', Boolean(s.exported)] as [string, '__specs', boolean]),
+    ];
+  }
+
+  private emitStructs(keyword: string): string[] {
+    const lines = [`${keyword} __structs = {`];
+    for (const st of this.structs) {
+      const fields = st.fields
+        .map((f) => `{ name: ${JSON.stringify(f.name)}, type: ${this.typeJs(f.type)} }`)
+        .join(', ');
+      lines.push(
+        `  ${st.name}: { name: ${JSON.stringify(this.registryName(st.name))}, fields: [${fields}] },`,
+      );
+    }
+    lines.push('};');
+    return lines;
+  }
+
+  private emitSpecs(keyword: string): string[] {
+    const lines = [`${keyword} __specs = {`];
     for (const sp of this.specs) {
       const props: string[] = [
-        `name: ${JSON.stringify(sp.name)}`,
+        `name: ${JSON.stringify(this.registryName(sp.name))}`,
         `meaning: ${JSON.stringify(sp.meaning)}`,
       ];
       if (sp.whereExpr) {
@@ -205,22 +550,39 @@ class Codegen {
       lines.push(`  ${sp.name}: { ${props.join(', ')} },`);
     }
     lines.push('};');
-    lines.push('if (typeof rt?.registerSpec === "function") {');
-    lines.push('  for (const __sp of Object.values(__specs)) rt.registerSpec(__sp);');
-    lines.push('}');
-    lines.push('');
+    return lines;
+  }
 
-    // Emit functions
-    for (const fn of this.fns) {
-      lines.push(...this.emitFn(fn));
-      lines.push('');
+  private emitTopLet(decl: LetStmt, prefix: string): string[] {
+    this.currentFn = decl.name;
+    const keyword = decl.mutable ? 'let' : 'const';
+    return [`${prefix}${keyword} ${decl.name} = ${this.emitExpr(decl.value)};`];
+  }
+
+  /** In the `createModule` target, imports are supplied by the host via `env.imports`. */
+  private emitHostImports(): string[] {
+    if (this.importDecls.length === 0) return [];
+    const lines = [
+      'const __import = (source) => {',
+      '  const mod = __env.imports?.[source];',
+      '  if (mod === undefined) throw new Error(`Missing import "${source}": pass env.imports[source], or compile with buildProject`);',
+      '  return mod;',
+      '};',
+    ];
+    for (const decl of this.importDecls) {
+      const load = `__import(${JSON.stringify(decl.source)})`;
+      if (decl.defaultName !== undefined) {
+        lines.push(`const ${decl.defaultName} = ${load}.default ?? ${load};`);
+      }
+      if (decl.namespace !== undefined) lines.push(`const ${decl.namespace} = ${load};`);
+      for (const { imported, local } of decl.named) {
+        lines.push(`const ${local} = ${load}[${JSON.stringify(imported)}];`);
+      }
+      if (decl.defaultName === undefined && !decl.namespace && decl.named.length === 0) {
+        lines.push(`${load};`);
+      }
     }
-
-    // Return exported module object
-    const exported = ['__specs', '__structs', ...this.fns.map((f) => f.name)];
-    lines.push(`return { ${exported.join(', ')} };`);
-
-    return lines.join('\n');
+    return lines;
   }
 
   private emitFn(fn: FnDecl): string[] {
@@ -230,90 +592,108 @@ class Codegen {
       fn.returnType.name === 'Void' ||
       fn.returnType.name === 'void';
     this.inAsync = true;
+    this.insideFn = true;
+    this.usesRuntime = false;
+    this.varTypes = new Map();
+    // Async arrows bound inside this function are only known inside it.
+    const moduleAsyncNames = this.asyncNames;
+    this.asyncNames = new Set(moduleAsyncNames);
 
     const params = fn.params.map((p) => p.name).join(', ');
-    const lines: string[] = [`async function ${fn.name}(${params}) {`];
-    for (const stmt of fn.body) {
-      lines.push(...this.emitStmt(stmt, '  '));
-    }
-    lines.push('}');
-    return lines;
+    const body = this.emitBlock(fn.body, '  ');
+    const prelude = this.usesRuntime ? ['  const __rt = __rfRuntime();'] : [];
+    this.insideFn = false;
+    this.asyncNames = moduleAsyncNames;
+
+    const prefix = this.esm && fn.exported ? 'export ' : '';
+    return [`${prefix}async function ${fn.name}(${params}) {`, ...prelude, ...body, '}'];
+  }
+
+  private emitBlock(stmts: Stmt[], indent: string): string[] {
+    return stmts.flatMap((s) => this.emitStmt(s, indent));
   }
 
   private emitStmt(stmt: Stmt, indent: string): string[] {
+    const outer = this.indent;
+    this.indent = indent;
+    const lines = this.emitStmtLines(stmt, indent);
+    this.indent = outer;
+    return lines;
+  }
+
+  /** Right-hand side of a binding; `ask` picks up the declared type. */
+  private emitValue(value: Expr, expectedType?: TypeRef): string {
+    return value.kind === 'AskExpr' ? this.emitAsk(value, expectedType) : this.emitExpr(value);
+  }
+
+  /** Statements that early-return from the function when a `value?` is null or an error. */
+  private emitGuard(inner: Expr, indent: string, expectedType?: TypeRef): [string, string[]] {
+    const tmp = this.nextTemp('unwrap');
+    const rhs = this.emitValue(inner, expectedType);
+    const retVal = this.currentFnIsVoid ? '' : ' null';
+    return [
+      tmp,
+      [
+        `${indent}const ${tmp} = ${rhs};`,
+        `${indent}if (${tmp} == null) return${retVal};`,
+        `${indent}if (typeof ${tmp} === "object" && ${tmp}.ok === false) return ${tmp};`,
+      ],
+    ];
+  }
+
+  private unwrapped(tmp: string): string {
+    return `(typeof ${tmp} === "object" && ${tmp}.ok === true && "value" in ${tmp}) ? ${tmp}.value : ${tmp}`;
+  }
+
+  private emitAssign(stmt: AssignStmt, indent: string): string[] {
+    const op = stmt.op ?? '=';
+    const lhs = (): string => (stmt.target ? this.emitExpr(stmt.target) : stmt.name);
+    if (op === '++' || op === '--') return [`${indent}${lhs()}${op};`];
+
+    const expectedType = stmt.target ? undefined : this.varTypes.get(stmt.name);
+    if (stmt.value.kind === 'TryUnwrapExpr') {
+      const [tmp, guard] = this.emitGuard(stmt.value.expr, indent, expectedType);
+      return [...guard, `${indent}${lhs()} ${op} ${this.unwrapped(tmp)};`];
+    }
+    const rhs = this.emitValue(stmt.value, expectedType);
+    return [`${indent}${lhs()} ${op} ${rhs};`];
+  }
+
+  private emitStmtLines(stmt: Stmt, indent: string): string[] {
     switch (stmt.kind) {
       case 'LetStmt': {
         const keyword = stmt.mutable ? 'let' : 'const';
-        const expectedType = stmt.type ? formatTypeRef(stmt.type) : undefined;
-        if (expectedType) this.varTypes.set(stmt.name, expectedType);
-
-        if (stmt.value.kind === 'TryUnwrapExpr') {
-          const inner = stmt.value.expr;
-          const tmp = this.nextTemp('unwrap');
-          const rhs =
-            inner.kind === 'AskExpr'
-              ? this.emitAsk(inner, expectedType)
-              : this.emitExpr(inner);
-          const retVal = this.currentFnIsVoid ? '' : ' null';
-          return [
-            `${indent}const ${tmp} = ${rhs};`,
-            `${indent}if (${tmp} == null) return${retVal};`,
-            `${indent}if (typeof ${tmp} === "object" && ${tmp}.ok === false) return ${tmp};`,
-            `${indent}${keyword} ${stmt.name} = (typeof ${tmp} === "object" && ${tmp}.ok === true && "value" in ${tmp}) ? ${tmp}.value : ${tmp};`,
-          ];
+        if (stmt.type) this.varTypes.set(stmt.name, stmt.type);
+        if (stmt.value.kind === 'ArrowExpr' && this.arrowNeedsAsync(stmt.value)) {
+          this.asyncNames.add(stmt.name);
         }
 
-        const rhs =
-          stmt.value.kind === 'AskExpr'
-            ? this.emitAsk(stmt.value, expectedType)
-            : this.emitExpr(stmt.value);
-        return [`${indent}${keyword} ${stmt.name} = ${rhs};`];
+        if (stmt.value.kind === 'TryUnwrapExpr') {
+          const [tmp, guard] = this.emitGuard(stmt.value.expr, indent, stmt.type);
+          return [...guard, `${indent}${keyword} ${stmt.name} = ${this.unwrapped(tmp)};`];
+        }
+
+        return [`${indent}${keyword} ${stmt.name} = ${this.emitValue(stmt.value, stmt.type)};`];
       }
 
-      case 'AssignStmt': {
-        const expectedType = this.varTypes.get(stmt.name);
-        if (stmt.value.kind === 'TryUnwrapExpr') {
-          const inner = stmt.value.expr;
-          const tmp = this.nextTemp('unwrap');
-          const rhs = inner.kind === 'AskExpr' ? this.emitAsk(inner, expectedType) : this.emitExpr(inner);
-          const retVal = this.currentFnIsVoid ? '' : ' null';
-          return [
-            `${indent}const ${tmp} = ${rhs};`,
-            `${indent}if (${tmp} == null) return${retVal};`,
-            `${indent}if (typeof ${tmp} === "object" && ${tmp}.ok === false) return ${tmp};`,
-            `${indent}${stmt.name} = (typeof ${tmp} === "object" && ${tmp}.ok === true && "value" in ${tmp}) ? ${tmp}.value : ${tmp};`,
-          ];
-        }
-        const rhs = stmt.value.kind === 'AskExpr' ? this.emitAsk(stmt.value, expectedType) : this.emitExpr(stmt.value);
-        return [`${indent}${stmt.name} = ${rhs};`];
-      }
+      case 'AssignStmt':
+        return this.emitAssign(stmt, indent);
 
       case 'ReturnStmt': {
         if (!stmt.value) return [`${indent}return;`];
         if (stmt.value.kind === 'TryUnwrapExpr') {
-          const tmp = this.nextTemp('unwrap');
-          const rhs = this.emitExpr(stmt.value.expr);
-          const retVal = this.currentFnIsVoid ? '' : ' null';
-          return [
-            `${indent}const ${tmp} = ${rhs};`,
-            `${indent}if (${tmp} == null) return${retVal};`,
-            `${indent}if (typeof ${tmp} === "object" && ${tmp}.ok === false) return ${tmp};`,
-            `${indent}return (typeof ${tmp} === "object" && ${tmp}.ok === true && "value" in ${tmp}) ? ${tmp}.value : ${tmp};`,
-          ];
+          const [tmp, guard] = this.emitGuard(stmt.value.expr, indent);
+          return [...guard, `${indent}return ${this.unwrapped(tmp)};`];
         }
         return [`${indent}return ${this.emitExpr(stmt.value)};`];
       }
 
       case 'IfStmt': {
         const lines: string[] = [`${indent}if (${this.emitExpr(stmt.cond)}) {`];
-        for (const s of stmt.thenBody) {
-          lines.push(...this.emitStmt(s, indent + '  '));
-        }
+        lines.push(...this.emitBlock(stmt.thenBody, indent + '  '));
         if (stmt.elseBody && stmt.elseBody.length > 0) {
           lines.push(`${indent}} else {`);
-          for (const s of stmt.elseBody) {
-            lines.push(...this.emitStmt(s, indent + '  '));
-          }
+          lines.push(...this.emitBlock(stmt.elseBody, indent + '  '));
         }
         lines.push(`${indent}}`);
         return lines;
@@ -331,28 +711,48 @@ class Codegen {
           );
         } else {
           const iterJs = this.emitExpr(stmt.iter);
-          lines.push(`${indent}for await (const ${stmt.varName} of ${iterJs}) {`);
+          const loop = this.inAsync ? 'for await' : 'for';
+          lines.push(`${indent}${loop} (const ${stmt.varName} of ${iterJs}) {`);
         }
-        for (const s of stmt.body) {
-          lines.push(...this.emitStmt(s, indent + '  '));
-        }
+        lines.push(...this.emitBlock(stmt.body, indent + '  '));
         lines.push(`${indent}}`);
         return lines;
       }
+
+      case 'WhileStmt': {
+        const cond = this.emitExpr(stmt.cond);
+        return [
+          `${indent}while (${cond}) {`,
+          ...this.emitBlock(stmt.body, indent + '  '),
+          `${indent}}`,
+        ];
+      }
+
+      case 'BreakStmt':
+        return [`${indent}break;`];
+
+      case 'ContinueStmt':
+        return [`${indent}continue;`];
+
+      case 'ThrowStmt':
+        return [`${indent}throw ${this.emitExpr(stmt.value)};`];
 
       case 'MatchStmt': {
         return this.emitMatch(stmt.subject, stmt.arms, indent);
       }
 
       case 'GoStmt': {
-        return [`${indent}rt.spawn(async () => ${this.emitExpr(stmt.expr)});`];
+        const spawn = `${this.rt()}.spawn`;
+        const prevAsync = this.inAsync;
+        this.inAsync = true;
+        const body = this.emitExpr(stmt.expr);
+        this.inAsync = prevAsync;
+        return [`${indent}${spawn}(async () => ${body});`];
       }
 
       case 'TryCatchStmt': {
         const lines: string[] = [`${indent}try {`];
-        for (const s of stmt.tryBody) {
-          lines.push(...this.emitStmt(s, indent + '  '));
-        }
+        lines.push(...this.emitBlock(stmt.tryBody, indent + '  '));
         lines.push(`${indent}} catch (${stmt.catchVar}) {`);
         const catchAll =
           !stmt.catchType ||
@@ -360,9 +760,9 @@ class Codegen {
           stmt.catchType === 'Any' ||
           stmt.catchType === '*';
         if (catchAll) {
-          for (const s of stmt.catchBody) {
-            lines.push(...this.emitStmt(s, indent + '  '));
-          }
+          // A durable `ask human` suspension is control flow, not a failure to swallow.
+          lines.push(`${indent}  if (${stmt.catchVar}?.name === "HumanSuspendError") throw ${stmt.catchVar};`);
+          lines.push(...this.emitBlock(stmt.catchBody, indent + '  '));
         } else {
           const errName = stmt.catchType.endsWith('Error')
             ? stmt.catchType
@@ -370,9 +770,7 @@ class Codegen {
           lines.push(
             `${indent}  if (${stmt.catchVar}?.name === ${JSON.stringify(errName)} || ${stmt.catchVar}?.name === ${JSON.stringify(stmt.catchType)} || ${stmt.catchVar}?.code === ${JSON.stringify(stmt.catchType)}) {`,
           );
-          for (const s of stmt.catchBody) {
-            lines.push(...this.emitStmt(s, indent + '    '));
-          }
+          lines.push(...this.emitBlock(stmt.catchBody, indent + '    '));
           lines.push(`${indent}  } else {`);
           lines.push(`${indent}    throw ${stmt.catchVar};`);
           lines.push(`${indent}  }`);
@@ -383,16 +781,12 @@ class Codegen {
 
       case 'ExprStmt': {
         if (stmt.expr.kind === 'TryUnwrapExpr') {
-          const tmp = this.nextTemp('unwrap');
-          const rhs = this.emitExpr(stmt.expr.expr);
-          const retVal = this.currentFnIsVoid ? '' : ' null';
-          return [
-            `${indent}const ${tmp} = ${rhs};`,
-            `${indent}if (${tmp} == null) return${retVal};`,
-            `${indent}if (typeof ${tmp} === "object" && ${tmp}.ok === false) return ${tmp};`,
-          ];
+          return this.emitGuard(stmt.expr.expr, indent)[1];
         }
-        return [`${indent}${this.emitExpr(stmt.expr)};`];
+        const js = this.emitExpr(stmt.expr);
+        // A leading `{` or arrow would otherwise parse as a block or a declaration.
+        const wrap = js.startsWith('{') || stmt.expr.kind === 'ArrowExpr';
+        return [`${indent}${wrap ? `(${js})` : js};`];
       }
     }
   }
@@ -421,8 +815,8 @@ class Codegen {
       let bindingLine: string | undefined;
 
       if (pat.kind === 'SpecOrIdent') {
-        if (this.specNames.has(pat.name)) {
-          cond = `await rt.isSpec(${subjVar}, ${JSON.stringify(pat.name)}, { file: ${JSON.stringify(this.program.file)}, line: ${arm.span.line} })`;
+        if (this.isSpecName(pat.name)) {
+          cond = `await ${this.rt()}.isSpec(${subjVar}, ${this.specNameJs(pat.name)}, { file: ${JSON.stringify(this.sourceName())}, line: ${arm.span.line} })`;
         } else if (pat.name === 'Stale') {
           cond = `${subjVar}?.ok === false && ${subjVar}?.error === "Stale"`;
         } else {
@@ -473,8 +867,9 @@ class Codegen {
     return lines;
   }
 
-  private emitAsk(expr: AskExpr, expectedType?: string): string {
-    const stepId = `${this.currentFn}:${expr.span.line}:${expr.span.col}`;
+  private emitAsk(expr: AskExpr, expectedType?: TypeRef): string {
+    const runtime = this.rt();
+    const stepId = this.stepId(expr.span.line, expr.span.col);
     const targetJs = ASK_BUILTIN_TARGETS.has(expr.target)
       ? JSON.stringify(expr.target)
       : expr.target;
@@ -512,12 +907,12 @@ class Codegen {
       `refs: { ${refEntries.join(', ')} }`,
     ];
     if (expectedType !== undefined) {
-      fields.push(`expectedType: ${JSON.stringify(expectedType)}`);
+      fields.push(`expectedType: ${this.typeJs(expectedType)}`);
     }
-    fields.push(`file: ${JSON.stringify(this.program.file)}`);
+    fields.push(`file: ${JSON.stringify(this.sourceName())}`);
     fields.push(`line: ${expr.span.line}`);
 
-    return `await rt.ask({ ${fields.join(', ')} })`;
+    return `await ${runtime}.ask({ ${fields.join(', ')} })`;
   }
 
   private emitSession(expr: SessionExpr): string {
@@ -531,7 +926,7 @@ class Codegen {
     if (expr.maxCost) {
       fields.push(`maxCost: ${this.emitExpr(expr.maxCost)}`);
     }
-    return `rt.session({ ${fields.join(', ')} })`;
+    return `${this.rt()}.session({ ${fields.join(', ')} })`;
   }
 
   private emitCall(expr: CallExpr): string {
@@ -545,8 +940,8 @@ class Codegen {
     }
 
     if (this.isWriteTool(calleeName)) {
-      const stepId = `${this.currentFn}:${expr.span.line}:${expr.span.col}`;
-      return `await rt.writeStep(${JSON.stringify(stepId)}, ${JSON.stringify(calleeName)}, async () => ${rawCall})`;
+      const stepId = this.stepId(expr.span.line, expr.span.col);
+      return `await ${this.rt()}.writeStep(${JSON.stringify(stepId)}, ${JSON.stringify(calleeName)}, async () => ${rawCall})`;
     }
 
     if (isSyncCallee(calleeName)) {
@@ -565,7 +960,9 @@ class Codegen {
     if (
       js.startsWith('await ') ||
       expr.kind === 'BinaryExpr' ||
-      expr.kind === 'UnaryExpr'
+      expr.kind === 'UnaryExpr' ||
+      expr.kind === 'ArrowExpr' ||
+      (expr.kind === 'LiteralExpr' && typeof expr.value === 'number')
     ) {
       return `(${js})`;
     }
@@ -582,7 +979,7 @@ class Codegen {
 
       case 'IsSpecExpr': {
         const inner = this.emitExpr(expr.expr);
-        const call = `rt.isSpec(${inner}, ${JSON.stringify(expr.specName)}, { file: ${JSON.stringify(this.program.file)}, line: ${expr.span.line} })`;
+        const call = `${this.rt()}.isSpec(${inner}, ${this.specNameJs(expr.specName)}, { file: ${JSON.stringify(this.sourceName())}, line: ${expr.span.line} })`;
         return this.inAsync ? `await ${call}` : call;
       }
 
@@ -635,12 +1032,58 @@ class Codegen {
         return `Array.from({ length: Math.max(0, (${end}) - (${start})) }, (_, __i) => (${start}) + __i)`;
       }
 
+      case 'ArrowExpr':
+        return this.emitArrow(expr);
+
+      case 'ConditionalExpr':
+        return `(${this.emitSubExpr(expr.cond)} ? ${this.emitExpr(expr.thenExpr)} : ${this.emitExpr(expr.elseExpr)})`;
+
+      case 'NewExpr': {
+        const callee = getCalleeName(expr.callee) ?? this.emitSubExpr(expr.callee);
+        return `new ${callee}(${expr.args.map((a) => this.emitExpr(a)).join(', ')})`;
+      }
+
+      case 'AwaitExpr':
+        return `await ${this.emitSubExpr(expr.expr)}`;
+
+      case 'TemplateExpr':
+        return this.emitTemplate(expr.parts);
+
       case 'IdentExpr':
         return expr.name;
 
       case 'LiteralExpr':
         return JSON.stringify(expr.value);
     }
+  }
+
+  private emitTemplate(parts: TemplatePart[]): string {
+    const body = parts
+      .map((p) => (p.kind === 'Text' ? escapeTemplateText(p.value) : `\${${this.emitExpr(p.expr)}}`))
+      .join('');
+    return `\`${body}\``;
+  }
+
+  private emitArrow(expr: ArrowExpr): string {
+    const prevAsync = this.inAsync;
+    const prevVoid = this.currentFnIsVoid;
+    const indent = this.indent;
+    const isAsync = this.arrowNeedsAsync(expr);
+    this.inAsync = isAsync;
+    this.currentFnIsVoid = false;
+
+    let body: string;
+    if (expr.body) {
+      body = ['{', ...this.emitBlock(expr.body, indent + '  '), `${indent}}`].join('\n');
+    } else {
+      const js = this.emitExpr(expr.expr!);
+      body = js.startsWith('{') ? `(${js})` : js;
+    }
+
+    this.inAsync = prevAsync;
+    this.currentFnIsVoid = prevVoid;
+    const params = expr.params.map((p) => p.name).join(', ');
+    return `${isAsync ? 'async ' : ''}(${params}) => ${body}`;
   }
 }
 
@@ -663,4 +1106,13 @@ export function compile(program: Program): CompileResult {
   ].join('\n');
 
   return { code, moduleBody, diagnostics };
+}
+
+/** Compile a `.rf` Program into a standalone ES module (see `build.ts`). */
+export function compileEsm(program: Program, options: EsmCompileOptions): EsmCompileResult {
+  const diagnostics = check(program, options);
+  const effects = analyzeEffects(program);
+  const body = new Codegen(program, effects, options, options).generateEsm();
+  const code = [`${ESM_HEADER} ${options.moduleId} by Rufus (.rf)`, body, ''].join('\n');
+  return { code, diagnostics };
 }

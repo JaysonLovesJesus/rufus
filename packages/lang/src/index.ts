@@ -3,6 +3,7 @@ export * from './lexer';
 export * from './parser';
 export * from './checker';
 export * from './codegen';
+export * from './build';
 export * from './runtime';
 export * from './claude-provider';
 

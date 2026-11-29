@@ -5,25 +5,128 @@
  * - E001: Undefined identifier (including inside `ask` `{expr}` interpolations) with Levenshtein suggestion
  * - E002: Unknown `spec` or type in `expr is SpecName` and `let x: SpecName = ...`
  * - E005: Pillar 5 — Non-serializable value held across durable `ask human` suspension
+ * - E006: Duplicate top-level declaration or import name
+ * - E007: JavaScript reserved word used as a name
+ * - E008: Importing a name a `.rf` module does not export
+ * - E010: `ask` / `is` / `await` / `Session` where no function is running (top-level value, `where`)
+ * - E011: `break` / `continue` outside a loop
  *
  * Also exports `analyzeEffects(program)` for Pillar 2 `read`/`write` tool tracking.
  */
 
-import type {
-  Decl,
-  Diagnostic,
-  Expr,
-  FnDecl,
-  Program,
-  Span,
-  Stmt,
-  TypeRef,
+import {
+  walkAst,
+  type Decl,
+  type Diagnostic,
+  type Expr,
+  type FnDecl,
+  type ImportDecl,
+  type Program,
+  type Span,
+  type Stmt,
+  type TypeRef,
 } from './ast';
 
 export interface EffectAnalysis {
   readTools: Set<string>;
   writeTools: Set<string>;
 }
+
+export type ExportKind = 'fn' | 'struct' | 'spec' | 'let';
+
+/** What a `.rf` module offers to its importers. */
+export interface ModuleInterface {
+  exports: Map<string, ExportKind>;
+  /** Every top-level name, exported or not (used for hints). */
+  declared: Set<string>;
+}
+
+export interface CheckOptions {
+  /** Interfaces of imported `.rf` modules, keyed by the import specifier as written. */
+  modules?: ReadonlyMap<string, ModuleInterface>;
+}
+
+/**
+ * What an imported local name refers to. `unknown` is a named import from a `.rf`
+ * module whose interface was not provided, so it may be a spec, struct, fn or value.
+ */
+export interface ImportBinding {
+  source: string;
+  imported?: string;
+  kind: ExportKind | 'js' | 'namespace' | 'rf-namespace' | 'unknown';
+}
+
+export function isRfSpecifier(source: string): boolean {
+  return source.endsWith('.rf');
+}
+
+export function moduleInterface(program: Program): ModuleInterface {
+  const exports = new Map<string, ExportKind>();
+  const declared = new Set<string>();
+  for (const decl of program.decls) {
+    if (decl.kind === 'ImportDecl' || decl.kind === 'ToolDecl') continue;
+    declared.add(decl.name);
+    if (!decl.exported) continue;
+    const kind: ExportKind =
+      decl.kind === 'FnDecl'
+        ? 'fn'
+        : decl.kind === 'StructDecl'
+          ? 'struct'
+          : decl.kind === 'SpecDecl'
+            ? 'spec'
+            : 'let';
+    exports.set(decl.name, kind);
+  }
+  return { exports, declared };
+}
+
+export function importBindings(
+  decl: ImportDecl,
+  modules?: CheckOptions['modules'],
+): Array<[string, ImportBinding]> {
+  const rf = isRfSpecifier(decl.source);
+  const iface = modules?.get(decl.source);
+  const out: Array<[string, ImportBinding]> = [];
+  const { source } = decl;
+  if (decl.defaultName !== undefined) {
+    out.push([decl.defaultName, { source, imported: 'default', kind: rf ? 'unknown' : 'js' }]);
+  }
+  if (decl.namespace !== undefined) {
+    out.push([decl.namespace, { source, kind: rf ? 'rf-namespace' : 'namespace' }]);
+  }
+  for (const spec of decl.named) {
+    const kind = rf ? (iface?.exports.get(spec.imported) ?? 'unknown') : 'js';
+    out.push([spec.local, { source, imported: spec.imported, kind }]);
+  }
+  return out;
+}
+
+/**
+ * Does `name` (possibly `namespace.Name`) refer to a spec imported from a `.rf` module?
+ * Without module interfaces, capitalized `.rf` imports are assumed to be specs.
+ */
+export function isImportedSpec(
+  name: string,
+  imports: ReadonlyMap<string, ImportBinding>,
+  modules?: CheckOptions['modules'],
+): boolean {
+  const [root, member, ...rest] = name.split('.');
+  const binding = imports.get(root);
+  if (!binding || rest.length > 0) return false;
+  if (member === undefined) {
+    return binding.kind === 'spec' || (binding.kind === 'unknown' && /^[A-Z]/.test(root));
+  }
+  if (binding.kind !== 'rf-namespace') return false;
+  const iface = modules?.get(binding.source);
+  return iface ? iface.exports.get(member) === 'spec' : /^[A-Z]/.test(member);
+}
+
+/** Words that are legal `.rf` identifiers but would produce invalid JavaScript. */
+const JS_RESERVED: ReadonlySet<string> = new Set(
+  ('arguments case class debugger default delete do enum eval extends finally function ' +
+    'implements instanceof interface package private protected public static super switch ' +
+    'this typeof var void with yield').split(' '),
+);
 
 export const KNOWN_GLOBALS: ReadonlySet<string> = new Set([
   'github',
@@ -50,12 +153,21 @@ export const KNOWN_GLOBALS: ReadonlySet<string> = new Set([
   'Boolean',
   'Promise',
   'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
   'Session',
   'VerifyFail',
   'null',
   'true',
   'false',
   'undefined',
+  ...('process Buffer globalThis crypto performance Intl structuredClone queueMicrotask ' +
+    'setTimeout clearTimeout setInterval clearInterval setImmediate clearImmediate ' +
+    'fetch Request Response Headers URL URLSearchParams AbortController AbortSignal ' +
+    'TextEncoder TextDecoder atob btoa Map Set WeakMap WeakSet RegExp Symbol BigInt ' +
+    'Uint8Array Infinity NaN parseInt parseFloat isNaN isFinite ' +
+    'encodeURI encodeURIComponent decodeURI decodeURIComponent').split(' '),
 ]);
 
 const KNOWN_TYPES: ReadonlySet<string> = new Set([
@@ -86,6 +198,23 @@ const KNOWN_TYPES: ReadonlySet<string> = new Set([
   'Buffer',
   'Error',
   'VerifyFail',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'Function',
+  'RegExp',
+  'URL',
+  'URLSearchParams',
+  'Uint8Array',
+  'WeakMap',
+  'WeakSet',
+  'Symbol',
+  'BigInt',
+  'Request',
+  'Response',
+  'Headers',
+  'AbortSignal',
+  'AbortController',
   'Session',
   'Stream',
   'Socket',
@@ -207,30 +336,46 @@ class Checker {
   private readonly tools = new Set<string>();
   private readonly toolRoots = new Set<string>();
   private readonly fns = new Set<string>();
+  private readonly lets = new Set<string>();
+  private readonly imports = new Map<string, ImportBinding>();
+  private readonly modules: CheckOptions['modules'];
 
   private readonly scopes: Scope[] = [];
   private inGoTask = false;
+  private loopDepth = 0;
 
-  constructor(program: Program) {
+  constructor(program: Program, options: CheckOptions = {}) {
     this.program = program;
+    this.modules = options.modules;
     this.sourceLines = program.source.split(/\r?\n/);
   }
 
   run(): Diagnostic[] {
     // Pass 1: collect all top-level declarations
+    const taken = new Set<string>();
     for (const decl of this.program.decls) {
       this.collectDecl(decl);
+      this.checkDeclaredNames(decl, taken);
     }
 
-    // Pass 2: check `spec` where clauses and `fn` bodies
+    // Pass 2: check `spec` where clauses, top-level values and `fn` bodies
     for (const decl of this.program.decls) {
       if (decl.kind === 'SpecDecl' && decl.whereExpr) {
         this.pushScope();
         this.declareVar('self', false);
         this.checkExpr(decl.whereExpr);
         this.popScope();
+        this.checkNoRuntime(decl.whereExpr, 'a `where` clause');
+      } else if (decl.kind === 'LetStmt') {
+        if (decl.type) this.checkTypeRef(decl.type);
+        this.pushScope();
+        this.checkExpr(decl.value);
+        this.popScope();
+        this.checkNoRuntime(decl.value, 'a top-level value');
       } else if (decl.kind === 'FnDecl') {
         this.checkFn(decl);
+      } else if (decl.kind === 'ImportDecl') {
+        this.checkImport(decl);
       }
     }
 
@@ -258,7 +403,112 @@ class Checker {
       case 'FnDecl':
         this.fns.add(decl.name);
         break;
+      case 'LetStmt':
+        this.lets.add(decl.name);
+        break;
+      case 'ImportDecl':
+        for (const [local, binding] of importBindings(decl, this.modules)) {
+          this.imports.set(local, binding);
+        }
+        break;
     }
+  }
+
+  private report(code: string, message: string, span: Span, hint?: string): void {
+    this.diagnostics.push({
+      code,
+      severity: 'error',
+      message,
+      span,
+      sourceLine: this.sourceLineAt(span.line),
+      hint,
+    });
+  }
+
+  private checkName(name: string, span: Span): void {
+    if (JS_RESERVED.has(name)) {
+      this.report('E007', `'${name}' is a reserved word and cannot be used as a name`, span);
+    }
+  }
+
+  /** Top-level names become JavaScript bindings, so each may be declared only once. */
+  private checkDeclaredNames(decl: Decl, taken: Set<string>): void {
+    const declare = (name: string, span: Span) => {
+      if (taken.has(name)) {
+        this.report('E006', `'${name}' is declared more than once`, span, 'rename one of them');
+      }
+      taken.add(name);
+      this.checkName(name, span);
+    };
+    if (decl.kind === 'ImportDecl') {
+      for (const [local] of importBindings(decl)) declare(local, decl.span);
+    } else if (decl.kind !== 'ToolDecl') {
+      declare(decl.name, decl.span);
+    } else if (!decl.name.includes('.')) {
+      declare(decl.name, decl.span);
+    }
+  }
+
+  private checkImport(decl: ImportDecl): void {
+    const iface = this.modules?.get(decl.source);
+    if (!iface) return;
+    if (decl.defaultName !== undefined) {
+      this.report(
+        'E008',
+        `'${decl.source}' has no default export`,
+        decl.span,
+        `use \`import * as ${decl.defaultName} from "${decl.source}";\``,
+      );
+    }
+    for (const spec of decl.named) {
+      if (!iface.exports.has(spec.imported)) {
+        this.emitNotExported(spec.imported, decl.source, spec.span, iface);
+      }
+    }
+  }
+
+  private emitNotExported(name: string, source: string, span: Span, iface: ModuleInterface): void {
+    const suggestion = findClosest(name, iface.exports.keys());
+    this.report(
+      'E008',
+      `'${name}' is not exported by '${source}'`,
+      span,
+      iface.declared.has(name)
+        ? `add \`export\` to the declaration of '${name}'`
+        : suggestion
+          ? `did you mean '${suggestion}'?`
+          : undefined,
+    );
+  }
+
+  /** `ns.member` on a `.rf` namespace import must name a real export. */
+  private checkNamespaceMember(root: string, member: string, span: Span): void {
+    const binding = this.imports.get(root);
+    if (binding?.kind !== 'rf-namespace' || this.isLocalVar(root)) return;
+    const iface = this.modules?.get(binding.source);
+    if (iface && !iface.exports.has(member) && !member.startsWith('__')) {
+      this.emitNotExported(member, binding.source, span, iface);
+    }
+  }
+
+  private checkNoRuntime(expr: Expr, where: string): void {
+    walkAst(expr, (node) => {
+      if (node.kind === 'ArrowExpr') return false;
+      const what =
+        node.kind === 'AskExpr'
+          ? 'ask'
+          : node.kind === 'IsSpecExpr'
+            ? 'is'
+            : node.kind === 'AwaitExpr'
+              ? 'await'
+              : node.kind === 'SessionExpr'
+                ? 'Session'
+                : undefined;
+      if (what) {
+        this.report('E010', `\`${what}\` is not allowed in ${where}`, node.span, 'move it into a `fn`');
+      }
+      return true;
+    });
   }
 
   private pushScope(): void {
@@ -312,11 +562,18 @@ class Checker {
     return result;
   }
 
-  private isInScope(name: string): boolean {
+  private isLocalVar(name: string): boolean {
     for (let i = this.scopes.length - 1; i >= 0; i--) {
       if (this.scopes[i].vars.has(name)) return true;
     }
+    return false;
+  }
+
+  private isInScope(name: string): boolean {
+    if (this.isLocalVar(name)) return true;
     return (
+      this.lets.has(name) ||
+      this.imports.has(name) ||
       this.fns.has(name) ||
       this.tools.has(name) ||
       this.toolRoots.has(name) ||
@@ -336,6 +593,8 @@ class Checker {
     for (const n of this.toolRoots) names.add(n);
     for (const n of this.structs) names.add(n);
     for (const n of this.specs) names.add(n);
+    for (const n of this.lets) names.add(n);
+    for (const n of this.imports.keys()) names.add(n);
     for (const n of KNOWN_GLOBALS) names.add(n);
     return names;
   }
@@ -361,6 +620,9 @@ class Checker {
 
   private emitUnknownSpec(name: string, span: Span, includeStructs: boolean): void {
     const candidates = new Set<string>(this.specs);
+    for (const local of this.imports.keys()) {
+      if (isImportedSpec(local, this.imports, this.modules)) candidates.add(local);
+    }
     if (includeStructs) {
       for (const s of this.structs) candidates.add(s);
     }
@@ -415,10 +677,13 @@ class Checker {
       isCapitalized &&
       !KNOWN_TYPES.has(name) &&
       !this.structs.has(name) &&
-      !this.specs.has(name)
+      !this.specs.has(name) &&
+      !this.imports.has(name.split('.')[0])
     ) {
       this.emitUnknownSpec(name, typeRef.span, true);
     }
+    const [root, member] = name.split('.');
+    if (member !== undefined) this.checkNamespaceMember(root, member, typeRef.span);
     if (typeRef.generic) {
       for (const g of typeRef.generic) {
         this.checkTypeRef(g);
@@ -429,6 +694,7 @@ class Checker {
   private checkFn(fn: FnDecl): void {
     this.pushScope();
     for (const param of fn.params) {
+      this.checkName(param.name, param.span);
       this.declareVar(param.name, this.isNonSerializableType(param.type));
     }
     this.checkBlock(fn.body, false);
@@ -450,6 +716,7 @@ class Checker {
           this.checkTypeRef(stmt.type);
         }
         this.checkExpr(stmt.value);
+        this.checkName(stmt.name, stmt.span);
         const nonSer =
           this.isNonSerializableType(stmt.type) ||
           this.isNonSerializableExpr(stmt.value);
@@ -457,6 +724,11 @@ class Checker {
         break;
       }
       case 'AssignStmt': {
+        if (stmt.target) {
+          this.checkExpr(stmt.target);
+          this.checkExpr(stmt.value);
+          break;
+        }
         if (!this.isInScope(stmt.name)) {
           this.emitUndefinedIdent(stmt.name, stmt.span);
         }
@@ -487,9 +759,31 @@ class Checker {
       case 'ForStmt': {
         this.checkExpr(stmt.iter);
         this.pushScope();
+        this.checkName(stmt.varName, stmt.span);
         this.declareVar(stmt.varName, false);
+        this.loopDepth++;
         this.checkBlock(stmt.body, false);
+        this.loopDepth--;
         this.popScope();
+        break;
+      }
+      case 'WhileStmt': {
+        this.checkExpr(stmt.cond);
+        this.loopDepth++;
+        this.checkBlock(stmt.body, true);
+        this.loopDepth--;
+        break;
+      }
+      case 'BreakStmt':
+      case 'ContinueStmt': {
+        if (this.loopDepth === 0) {
+          const word = stmt.kind === 'BreakStmt' ? 'break' : 'continue';
+          this.report('E011', `\`${word}\` outside of a loop`, stmt.span);
+        }
+        break;
+      }
+      case 'ThrowStmt': {
+        this.checkExpr(stmt.value);
         break;
       }
       case 'MatchStmt': {
@@ -501,10 +795,16 @@ class Checker {
           } else if (arm.pattern.kind === 'SpecOrIdent') {
             const pName = arm.pattern.name;
             const isCap = pName.length > 0 && pName[0] >= 'A' && pName[0] <= 'Z';
-            if (
+            const [root, member] = pName.split('.');
+            if (member !== undefined) {
+              if (!this.isInScope(root)) this.emitUndefinedIdent(root, arm.span);
+              this.checkNamespaceMember(root, member, arm.span);
+            } else if (
               isCap &&
               !this.specs.has(pName) &&
               !this.structs.has(pName) &&
+              !this.lets.has(pName) &&
+              !this.imports.has(pName) &&
               !KNOWN_GLOBALS.has(pName)
             ) {
               this.emitUnknownSpec(pName, arm.span, false);
@@ -525,6 +825,7 @@ class Checker {
       case 'TryCatchStmt': {
         this.checkBlock(stmt.tryBody, true);
         this.pushScope();
+        this.checkName(stmt.catchVar, stmt.span);
         this.declareVar(stmt.catchVar, false);
         this.checkBlock(stmt.catchBody, false);
         this.popScope();
@@ -585,7 +886,10 @@ class Checker {
       }
       case 'IsSpecExpr': {
         this.checkExpr(expr.expr);
-        if (!this.specs.has(expr.specName)) {
+        if (
+          !this.specs.has(expr.specName) &&
+          !isImportedSpec(expr.specName, this.imports, this.modules)
+        ) {
           this.emitUnknownSpec(expr.specName, expr.span, false);
         }
         break;
@@ -616,6 +920,9 @@ class Checker {
       }
       case 'MemberExpr': {
         this.checkExpr(expr.object);
+        if (expr.object.kind === 'IdentExpr') {
+          this.checkNamespaceMember(expr.object.name, expr.property, expr.span);
+        }
         break;
       }
       case 'IndexExpr': {
@@ -644,10 +951,46 @@ class Checker {
         this.checkExpr(expr.end);
         break;
       }
+      case 'ArrowExpr': {
+        this.pushScope();
+        for (const param of expr.params) {
+          if (param.type) this.checkTypeRef(param.type);
+          this.checkName(param.name, param.span);
+          this.declareVar(param.name, this.isNonSerializableType(param.type));
+        }
+        const outerLoopDepth = this.loopDepth;
+        this.loopDepth = 0;
+        if (expr.body) this.checkBlock(expr.body, false);
+        if (expr.expr) this.checkExpr(expr.expr);
+        this.loopDepth = outerLoopDepth;
+        this.popScope();
+        break;
+      }
+      case 'ConditionalExpr': {
+        this.checkExpr(expr.cond);
+        this.checkExpr(expr.thenExpr);
+        this.checkExpr(expr.elseExpr);
+        break;
+      }
+      case 'NewExpr': {
+        this.checkExpr(expr.callee);
+        for (const arg of expr.args) this.checkExpr(arg);
+        break;
+      }
+      case 'AwaitExpr': {
+        this.checkExpr(expr.expr);
+        break;
+      }
+      case 'TemplateExpr': {
+        for (const part of expr.parts) {
+          if (part.kind === 'Interp') this.checkExpr(part.expr);
+        }
+        break;
+      }
     }
   }
 }
 
-export function check(program: Program): Diagnostic[] {
-  return new Checker(program).run();
+export function check(program: Program, options?: CheckOptions): Diagnostic[] {
+  return new Checker(program, options).run();
 }
