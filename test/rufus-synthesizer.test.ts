@@ -274,4 +274,63 @@ describe('Idealistic JARVIS Benchmark Harness', () => {
     expect(report.results[0].scores.trustAndBoundaries).toBe(100);
     expect(report.averages.overall).toBeGreaterThanOrEqual(90);
   });
+
+  it('compile-gates self.update_code edits in sandbox mode', async () => {
+    const tools: SynthesizerToolSpec[] = [
+      ...SAMPLE_TOOLS,
+      {
+        name: 'self.code',
+        effect: 'read',
+        params: 'moduleName: String',
+        returnType: 'String',
+        description: 'Read own .rf module.',
+        trustLevel: 'read',
+      },
+      {
+        name: 'self.update_code',
+        effect: 'write',
+        params: 'moduleName: String, updatedSource: String',
+        returnType: 'Object',
+        description: 'Update own .rf module (compile-gated).',
+        trustLevel: 'act_and_report',
+      },
+    ];
+    const suite: BenchmarkSuite = {
+      name: 'Self-Edit Gate CI',
+      description: 'Verifies self.update_code compile-checks edited .rf code',
+      tools,
+      scenarios: [
+        {
+          id: 'self-edit',
+          title: 'Edit own .rf code cleanly',
+          category: 'Self-Evolution',
+          event: { id: 'e_se', source: 'telegram', kind: 'msg', summary: 'Return Jan 9', at: '2026-11-29T14:00:00Z' },
+          worldContext: 'Edit world/trip.rf',
+          toolData: {
+            'self.code': { defaultReturn: 'fn cfg() { return { returnDate: "2026-12-15" }; }' },
+          },
+          idealisticTarget: 'Updates world/trip.rf with valid compiled .rf code.',
+          expectations: {
+            requiredReads: ['self.code'],
+            requiredWrites: ['self.update_code', 'owner.notify'],
+            requireCompiledSelfEdit: true,
+            mustMention: ['Jan 9'],
+            expectOwnerContact: true,
+          },
+        },
+      ],
+    };
+
+    const provider = new ScriptedProvider([
+      `fn run(event) {
+        let cur = self.code("world/trip.rf");
+        let res = self.update_code("world/trip.rf", "fn cfg() { return { returnDate: \\"2027-01-09\\" }; }");
+        owner.notify("Updated world/trip.rf to Jan 9 (compiled: " + res.compiled + ")");
+      }`,
+    ]);
+
+    const report = await runJarvisBenchmark(suite, { provider, useLlmJudge: false });
+    expect(report.results[0].scores.trustAndBoundaries).toBe(100);
+    expect(report.results[0].failures).toEqual([]);
+  });
 });
