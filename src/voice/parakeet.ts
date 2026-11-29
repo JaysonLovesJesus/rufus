@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { TranscribeModel } from 'transcribe-cpp';
+import { ClaudeCliProvider } from '../providers/claude';
+import type { ModelProvider } from '../types';
 
 const execFileAsync = promisify(execFile);
 
@@ -44,6 +46,113 @@ export function applyVoiceVocabulary(text: string, workspaceDir = path.join(os.h
   return out;
 }
 
+const BASE_GLOSSARY = [
+  'Jayson',
+  'Jayson H Piano',
+  'example-handle',
+  'Rufus',
+  'T3 Code',
+  'Kokoro',
+  'Parakeet',
+  'TuneTwist',
+  'JBots',
+  'Claude',
+  'Hartland',
+  'Google Keep',
+  'Bible with a Friend',
+  'BWAF',
+  'Beeper',
+  'Phillip',
+  'Screen Time',
+  'fundraiser',
+  'the trip',
+];
+
+/** Builds a deduplicated glossary of the owner's names, projects, and tools from the workspace. */
+export function loadVoiceGlossary(workspaceDir = path.join(os.homedir(), '.rufus-v2')): string[] {
+  const terms = new Set<string>(BASE_GLOSSARY);
+  try {
+    const projDir = path.join(workspaceDir, 'projects');
+    if (existsSync(projDir)) {
+      for (const f of readdirSync(projDir)) {
+        if (f.endsWith('.md') && !f.startsWith('.')) terms.add(f.replace(/\.md$/, ''));
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    const pcPath = path.join(workspaceDir, 'personal-contacts.json');
+    if (existsSync(pcPath)) {
+      const arr = JSON.parse(readFileSync(pcPath, 'utf8')) as unknown;
+      if (Array.isArray(arr)) for (const x of arr) if (typeof x === 'string' && x.trim()) terms.add(x.trim());
+    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    const vocabPath = path.join(workspaceDir, 'voice-vocab.json');
+    if (existsSync(vocabPath)) {
+      const obj = JSON.parse(readFileSync(vocabPath, 'utf8')) as Record<string, string>;
+      for (const v of Object.values(obj)) if (typeof v === 'string' && v.trim()) terms.add(v.trim());
+    }
+  } catch {
+    /* ignore */
+  }
+  return [...terms];
+}
+
+const CHATTY_PREFIX_RE = /^(?:here(?:'s| is) the (?:cleaned|corrected)|corrected transcript:|cleaned transcript:|sure[,!:])/i;
+
+/** Safety guard so the cleanup LLM can never summarize, answer, truncate, or add commentary. */
+export function isSafeTranscriptCleanup(raw: string, cleaned: string): boolean {
+  const r = raw.trim();
+  const c = cleaned.trim();
+  if (!c) return false;
+  if (CHATTY_PREFIX_RE.test(c)) return false;
+  if (r.length >= 20 && (c.length < r.length * 0.65 || c.length > r.length * 1.45)) return false;
+  return true;
+}
+
+const STT_CLEANUP_SYSTEM = [
+  'You clean up raw speech-to-text (ASR) transcripts.',
+  'Fix ONLY obvious phonetic mishearings, proper-noun spellings, and punctuation using the glossary.',
+  'NEVER rephrase, summarize, answer the message, or add/remove ideas.',
+  'If a phrase is unclear, leave the original words.',
+  'Output ONLY the cleaned transcript text with no quotes or preamble.',
+].join('\n');
+
+/** Cleans a raw Parakeet transcript using Haiku (with deterministic fallback on timeout or drift). */
+export async function cleanupTranscript(
+  rawText: string,
+  opts: { workspaceDir?: string; provider?: ModelProvider; enabled?: boolean } = {},
+): Promise<string> {
+  const workspaceDir = opts.workspaceDir ?? path.join(os.homedir(), '.rufus-v2');
+  const deterministic = applyVoiceVocabulary(rawText, workspaceDir);
+  if (opts.enabled === false || /^(0|off|false|no)$/i.test(process.env.RUFUS_STT_CLEANUP ?? '')) return deterministic;
+  if (deterministic.trim().length < 3) return deterministic;
+
+  const glossary = loadVoiceGlossary(workspaceDir);
+  const ownedProvider = !opts.provider;
+  const provider =
+    opts.provider ??
+    new ClaudeCliProvider({
+      model: process.env.RUFUS_STT_CLEANUP_MODEL || 'haiku',
+      effort: 'low',
+      timeoutMs: 12_000,
+      cwd: workspaceDir,
+    });
+  try {
+    const prompt = `Glossary of known names/terms: ${glossary.join(', ')}\n\nRaw transcript:\n${deterministic}`;
+    const res = (await provider.complete({ system: STT_CLEANUP_SYSTEM, prompt })).trim().replace(/^["']|["']$/g, '').trim();
+    return isSafeTranscriptCleanup(deterministic, res) ? res : deterministic;
+  } catch {
+    return deterministic;
+  } finally {
+    if (ownedProvider && provider instanceof ClaudeCliProvider) provider.close();
+  }
+}
+
 /** Finds an already-downloaded local Parakeet GGUF model (env override, ~/.rufus-v2/models, or ~/.t3/userdata/speech/models). */
 export function findParakeetModel(home = os.homedir()): string | undefined {
   const env = process.env.RUFUS_PARAKEET_MODEL || process.env.RUFUS_STT_MODEL;
@@ -79,7 +188,11 @@ export async function decodeToFloat32Pcm(audioPath: string, ffmpegPath = process
 const CHUNK_SAMPLES = 45 * 16_000;
 
 /** Transcribes one audio file locally with Parakeet via transcribe.cpp (Metal on Apple Silicon), auto-chunking long audio. */
-export async function transcribeWithParakeet(audioPath: string, modelPath = findParakeetModel()): Promise<{ text: string; durationMs: number; modelPath: string }> {
+export async function transcribeWithParakeet(
+  audioPath: string,
+  modelPath = findParakeetModel(),
+  opts: { cleanup?: boolean; workspaceDir?: string } = {},
+): Promise<{ text: string; durationMs: number; modelPath: string }> {
   if (!modelPath) throw new Error('No local Parakeet .gguf model found (set RUFUS_PARAKEET_MODEL or download to ~/.t3/userdata/speech/models/)');
   const started = Date.now();
   const pcm = await decodeToFloat32Pcm(audioPath);
@@ -94,7 +207,10 @@ export async function transcribeWithParakeet(audioPath: string, modelPath = find
       if (chunk) parts.push(chunk);
     }
     const rawText = parts.join(' ').replace(/\s+/g, ' ').trim();
-    const text = applyVoiceVocabulary(rawText);
+    const text = await cleanupTranscript(rawText, {
+      ...(opts.workspaceDir ? { workspaceDir: opts.workspaceDir } : {}),
+      ...(opts.cleanup !== undefined ? { enabled: opts.cleanup } : {}),
+    });
     return { text, durationMs: Date.now() - started, modelPath };
   } finally {
     model.dispose();

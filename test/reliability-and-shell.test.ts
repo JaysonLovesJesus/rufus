@@ -14,7 +14,7 @@ import { ToolRegistry } from '../src/scripts/registry';
 import { isReadOnlyShellCommand } from '../src/scripts/shell-safety';
 import { verifySpokenReply } from '../src/speaker/speaker';
 import type { ModelProvider, ToolManifest } from '../src/types';
-import { applyVoiceVocabulary } from '../src/voice/parakeet';
+import { applyVoiceVocabulary, cleanupTranscript, isSafeTranscriptCleanup } from '../src/voice/parakeet';
 
 const SHELL_MANIFEST: ToolManifest = {
   id: 'shell.run',
@@ -230,6 +230,26 @@ describe('Approval hijacking guard, ambient screen/focus rule, and watch dedupli
     expect(applyVoiceVocabulary('Check D3 code and Cocovo and Toon Twist for jasonhpiano')).toBe(
       'Check T3 Code and Kokoro and TuneTwist for example-handle',
     );
+  });
+
+  it('cleans up STT transcripts with a small LLM and falls back cleanly on drift or error', async () => {
+    expect(isSafeTranscriptCleanup('Check my Google Keynotes please', 'Check my Google Keep notes please')).toBe(true);
+    expect(isSafeTranscriptCleanup('Check my Google Keynotes please', 'Here is the cleaned transcript: Check my Google Keep notes')).toBe(false);
+    expect(isSafeTranscriptCleanup('This is a longer voice memo about checking Google Keynotes and Screen Time', 'Too short')).toBe(false);
+
+    const goodProvider: ModelProvider = {
+      name: 'mock-haiku',
+      complete: async () => 'Check my Google Keep notes and run the Screen Time pull now.',
+    };
+    const cleaned = await cleanupTranscript('Check my Google Keynotes and run the screen time pool now.', { provider: goodProvider });
+    expect(cleaned).toBe('Check my Google Keep notes and run the Screen Time pull now.');
+
+    const chattyProvider: ModelProvider = {
+      name: 'mock-bad',
+      complete: async () => 'Sure! I can help you check your Google Keep notes right away.',
+    };
+    const fallback = await cleanupTranscript('Check my Google Keynotes in D3 code', { provider: chattyProvider });
+    expect(fallback).toBe('Check my Google Keynotes in T3 Code');
   });
 
   it('allows sqlite3 -readonly SELECT queries and blocks mutating sqlite3 commands', () => {
