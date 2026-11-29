@@ -1,9 +1,17 @@
 import * as http from 'node:http';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { ModelProvider } from '../../lang/src/index';
+import type { BenchmarkReport } from './benchmark';
 import { RufusV3Engine, type RufusV3EngineOptions, type RunOutcome } from './engine';
+import { RufusMind } from './mind';
 import { V3Scheduler, type Watch } from './scheduler';
 import type { V3Event } from './store';
 
 export const DEFAULT_V3_PORT = 8788;
+export const REM_SLEEP_WATCH_LABEL = 'rem:sleep';
+
+const DAY_MS = 24 * 60 * 60 * 1_000;
 
 const HOST = '127.0.0.1';
 const DEFAULT_TICK_MS = 1_000;
@@ -25,6 +33,17 @@ export interface V3Sense {
   stop(): void | Promise<void>;
 }
 
+export interface RemSleepOptions {
+  /** Schedule a daily nightly REM-sleep benchmark cycle while the owner sleeps. */
+  enabled?: boolean;
+  /** Local hour (0–23) to run nightly REM sleep. Defaults to 2 (2:00 AM). */
+  hourLocal?: number;
+  /** Path to local real-life benchmark suite JSON. Defaults to ~/.rufus/benchmarks/real-life.json. */
+  fixturePath?: string;
+  useLlmJudge?: boolean;
+  onComplete?: (report: BenchmarkReport, morningSummary: string) => void | Promise<void>;
+}
+
 export interface RufusV3DaemonOptions extends RufusV3EngineOptions {
   /** Loopback HTTP port. Defaults to 8788; 0 picks a free one. */
   port?: number;
@@ -32,6 +51,7 @@ export interface RufusV3DaemonOptions extends RufusV3EngineOptions {
   /** First retry delay for a watch whose run failed; doubles up to 15 minutes. */
   retryBaseMs?: number;
   senses?: V3Sense[];
+  remSleep?: RemSleepOptions;
   onOutcome?: (outcome: RunOutcome, event: V3Event) => void | Promise<void>;
   onError?: (error: unknown, context: string) => void;
 }
@@ -68,11 +88,14 @@ export function watchToEvent(watch: Watch): V3Event {
 export class RufusV3Daemon {
   readonly engine: RufusV3Engine;
   readonly scheduler: V3Scheduler;
+  readonly mind: RufusMind;
 
+  private readonly provider: ModelProvider;
   private readonly requestedPort: number;
   private readonly tickMs: number;
   private readonly retryBaseMs: number;
   private readonly senses: V3Sense[];
+  private readonly remSleep?: RemSleepOptions;
   private readonly onOutcome?: RufusV3DaemonOptions['onOutcome'];
   private readonly onError: (error: unknown, context: string) => void;
 
@@ -91,10 +114,13 @@ export class RufusV3Daemon {
   constructor(opts: RufusV3DaemonOptions) {
     this.engine = new RufusV3Engine(opts);
     this.scheduler = new V3Scheduler(opts.workspaceDir);
+    this.mind = new RufusMind(opts.workspaceDir);
+    this.provider = opts.provider;
     this.requestedPort = opts.port ?? DEFAULT_V3_PORT;
     this.tickMs = opts.tickMs ?? DEFAULT_TICK_MS;
     this.retryBaseMs = opts.retryBaseMs ?? DEFAULT_RETRY_BASE_MS;
     this.senses = opts.senses ?? [];
+    this.remSleep = opts.remSleep;
     this.onOutcome = opts.onOutcome;
     this.onError =
       opts.onError ??
@@ -171,9 +197,45 @@ export class RufusV3Daemon {
     return next;
   }
 
+  /** Run the nightly REM-sleep benchmark cycle on demand (or from the nightly watch). */
+  async runRemSleep(): Promise<{ report: BenchmarkReport; morningSummary: string }> {
+    const fixturePath =
+      this.remSleep?.fixturePath ??
+      path.join(os.homedir(), '.rufus', 'benchmarks', 'real-life.json');
+    const result = await this.mind.runRemSleep({
+      fixturePath,
+      provider: this.provider,
+      useLlmJudge: this.remSleep?.useLlmJudge ?? true,
+    });
+    if (this.remSleep?.onComplete) {
+      await this.remSleep.onComplete(result.report, result.morningSummary);
+    }
+    return result;
+  }
+
+  private ensureRemSleepWatch(): void {
+    if (!this.remSleep?.enabled) return;
+    const existing = this.scheduler.list().find((w) => w.label === REM_SLEEP_WATCH_LABEL);
+    if (existing) return;
+
+    const hour = Math.max(0, Math.min(23, Math.floor(this.remSleep.hourLocal ?? 2)));
+    const next = new Date();
+    next.setHours(hour, 0, 0, 0);
+    if (next.getTime() <= Date.now()) {
+      next.setDate(next.getDate() + 1);
+    }
+    this.scheduler.schedule({
+      kind: 'interval',
+      label: REM_SLEEP_WATCH_LABEL,
+      fireAt: next.getTime(),
+      intervalMs: DAY_MS,
+    });
+  }
+
   private async doStart(): Promise<void> {
     if (this.server) return;
     this.stopping = false;
+    this.ensureRemSleepWatch();
     this.server = await this.listen();
     this.startedAt = Date.now();
     this.acceptingSenseEvents = true;
@@ -295,7 +357,11 @@ export class RufusV3Daemon {
       if (retry && now < retry.notBefore) continue;
 
       try {
-        await this.ingest(event, { runId: `run_${event.id}` });
+        if (watch.label === REM_SLEEP_WATCH_LABEL) {
+          await this.runRemSleep();
+        } else {
+          await this.ingest(event, { runId: `run_${event.id}` });
+        }
         this.scheduler.markFired(watch.id, Math.max(now, Date.now()));
         this.retries.delete(event.id);
       } catch (err) {
@@ -336,11 +402,19 @@ export class RufusV3Daemon {
       return;
     }
 
-    const route = (req.url ?? '/').split('?')[0];
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const route = url.pathname;
     try {
       if (route === '/health') send(200, this.health());
       else if (route === '/status') send(200, this.status());
-      else send(404, { ok: false, error: 'not found' });
+      else if (route === '/mind') send(200, this.mind.summary());
+      else if (route === '/mind/code') {
+        const mod = url.searchParams.get('module') ?? 'world/trust.rf';
+        send(200, { module: mod, source: this.mind.readCode(mod) });
+      } else if (route === '/mind/history') {
+        const q = url.searchParams.get('q') ?? '';
+        send(200, { receipts: this.mind.queryHistory(q) });
+      } else send(404, { ok: false, error: 'not found' });
     } catch (err) {
       this.onError(err, `GET ${route}`);
       send(500, { ok: false, error: 'internal error' });
