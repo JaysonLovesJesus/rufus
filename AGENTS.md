@@ -8,7 +8,7 @@ When the vision, a decision or what's built changes, update this file. Put anyth
 
 Rufus is JARVIS: one mind that's with the owner everywhere (computer, phone, location, home). He isn't a notification system. He sees what's going on, works out what the owner is trying to do, and helps. He also handles things in the background, so the owner can trust that they're taken care of.
 
-- **Understanding becomes code.** At first, AI handles anything new. What turns out to be right becomes readable code, with AI inside it where meaning needs it. Over time, code handles more, though some things will always be new. That makes him faster and more consistent, and lets him read and explain his own mind.
+- **Understanding becomes code.** When his code doesn't understand something, he knows he's guessing. That's a gap, and he works to understand it and turn that into code. What turns out to be right becomes readable code, with AI inside it where meaning needs it. Over time, code handles more, though some things will always be new. That makes him faster and more consistent, and lets him read and explain his own mind.
 - **His code triages his actions and thoughts.** It decides what he should do or think about next. Predicting the owner isn't the goal.
 - **Reality corrects him.** He acts, sees what really happened, and changes his code when he was wrong. A command that ran isn't proof that it helped. No response isn't proof that he was right.
 - **Gaps drive him.** A gap is what the owner wants minus how things really are. Start from what the owner really wants, not from a deliverable. Gaps form a tree under "find out how I can help the owner." It can grow as big as it needs to while it stays organized and he can trim it as fast as it grows.
