@@ -59,18 +59,26 @@ Everything current is in `packages/jarvis`: TypeScript that Node runs directly. 
 
 The right way should be the only way forward. When a check stops you, fix what it found and keep going. Don't look for a way around it, and don't weaken or remove a check unless the owner says so. Only add checks an AI can fix by itself, so the owner never has to approve each one. **Passing these checks isn't proof that the work is good.**
 
-Each `rule` block checks the instruction above it. Ratchet reads them from this file. Don't run `ratchet setup`, because it adds its own rules. After changing a rule, run `ratchet test`, then `ratchet sync`.
+Ratchet checks what AIs do. Each `rule` block here checks the instruction above it. Ratchet's own rules are in `.ratchet/checks.yaml`, and they cover these instructions:
+
+- Never skip or turn off Git's checks, and never force-push.
+- Always use pnpm, and let it update the lockfile.
+- Never skip tests, turn off type or lint checks, or replace whole modules with fakes (`vi.mock`). Fix the real problem.
+
+**AIs don't get to decide that they don't need a guardrail.** Use the rules Ratchet suggests unless you can show that one causes a real problem. If one does, show the owner the evidence. Ratchet's `tests-fresh` rule is the only one left out so far: it doesn't count `pnpm check` as running the tests, so AIs would have to run them twice. `check-before-done` replaces it.
+
+After changing a rule, run `ratchet test`, then `ratchet sync` for each AI (`--harness claude`, `codex` and `antigravity`).
 
 ### Check code changes
 
-After your last change to Rufus's code, run `pnpm check`. It must pass before you say you're done.
+After your last code change, run `pnpm check`. It must pass before you say you're done.
 
 ```rule
 id: check-before-done
 when: finish
 level: enforce
 require: pnpm check
-after: packages/jarvis/**/*.ts
+after: **/*.ts, **/*.tsx, **/*.js, **/*.jsx, **/*.mjs, **/*.cjs
 say: Run `pnpm check` after your last change, and fix anything that fails.
 ok: edit packages/jarvis/src/mind.ts -> run pnpm check -> stop
 bad: edit packages/jarvis/src/mind.ts -> stop
