@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#153b38">
+  <title>Jarvis Location</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/location.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Jarvis Location</h1>
+    <p>Share your current GPS location with Jarvis. Your phone asks for location access when you send.</p>
+    <form autocomplete="off">
+      <label for="token">Jarvis intake token</label>
+      <input id="token" type="password" required minlength="24" autocomplete="off" spellcheck="false" autocapitalize="off">
+      <button type="submit" disabled>Send current location</button>
+    </form>
+    <p id="status" role="status" aria-live="polite">Loading location sharing…</p>
+    <noscript>Enable JavaScript to share your location.</noscript>
+  </main>
+</body>
+</html>

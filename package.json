@@ -1,19 +1,18 @@
 {
   "name": "rufus",
-  "version": "3.0.0",
-  "description": "Personal AI chief of staff built on the .rf natural-language-first compiler & durable runtime.",
+  "version": "4.0.0",
+  "description": "Rufus: a personal AI inspired by JARVIS.",
   "license": "MIT",
   "type": "module",
   "private": true,
   "engines": {
-    "node": ">=20"
+    "node": ">=22.18"
   },
   "scripts": {
-    "rufus": "tsx packages/rufus/src/cli.ts",
-    "lang": "tsx packages/lang/src/cli.ts",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "check": "tsc --noEmit && vitest run"
+    "rufus": "node packages/jarvis/src/cli.ts",
+    "typecheck": "tsc -p packages/jarvis/tsconfig.json",
+    "test": "vitest run packages/jarvis",
+    "check": "tsc -p packages/jarvis/tsconfig.json && vitest run packages/jarvis"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

@@ -1,0 +1,37 @@
+{
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+https://{$JARVIS_MOBILE_HOST}:8443 {
+	bind {$JARVIS_MOBILE_HOST}
+	tls internal
+	header {
+		Cache-Control "no-store"
+		Content-Security-Policy "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+		Permissions-Policy "geolocation=(self)"
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options "nosniff"
+	}
+	@observation {
+		method POST
+		path /observation
+	}
+	handle @observation {
+		request_body {
+			max_size 8KB
+		}
+		reverse_proxy 127.0.0.1:{$JARVIS_INTAKE_PORT:8874}
+	}
+	@assets {
+		method GET HEAD
+		path / /index.html /style.css /location.js /manifest.webmanifest /icon-192.png /icon-512.png
+	}
+	handle @assets {
+		root * .
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}
