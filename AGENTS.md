@@ -51,7 +51,50 @@ Everything current is in `packages/jarvis`: TypeScript that Node runs directly. 
 ## Rules for this repo
 
 - **It's public.** Never commit real names, messages, places, home folder paths, keys, or anything from the private file. Use made-up names like Sam or Alex. Check what's staged, including new files, before every commit.
-- Commit as `Rufus Contributors <noreply@rufus.invalid>`. Push only when the owner asks.
+- Commit as `Rufus Contributors <noreply@rufus.invalid>`.
 - Work on `v4`. Don't make more branches or copies of the project unless the owner asks, and remove yours when you're done.
-- Run `pnpm check` before you say a code change is done.
 - The running Rufus is an installed copy. Changing this code doesn't change him until he's stopped and started, so ask before you do that.
+
+## Checks
+
+The right way should be the only way forward. When a check stops you, fix what it found and keep going. Don't look for a way around it, and don't weaken or remove a check unless the owner says so. Only add checks an AI can fix by itself, so the owner never has to approve each one. **Passing these checks isn't proof that the work is good.**
+
+Each `rule` block checks the instruction above it. Ratchet reads them from this file. Don't run `ratchet setup`, because it adds its own rules. After changing a rule, run `ratchet test`, then `ratchet sync`.
+
+### Check code changes
+
+After your last change to Rufus's code, run `pnpm check`. It must pass before you say you're done.
+
+```rule
+id: check-before-done
+when: finish
+level: enforce
+require: pnpm check
+after: packages/jarvis/**/*.ts
+say: Run `pnpm check` after your last change, and fix anything that fails.
+ok: edit packages/jarvis/src/mind.ts -> run pnpm check -> stop
+bad: edit packages/jarvis/src/mind.ts -> stop
+bad: run pnpm check -> edit packages/jarvis/src/mind.ts -> stop
+```
+
+### Push when the quality checks pass
+
+You don't need to ask the owner. Push with `git push origin v4 v4:main`. Before anything is pushed, `.githooks/pre-push` runs `pnpm check` on it and looks for home folder paths, keys and the wrong author. It can't find names, messages or places, so check for those yourself. In a new clone, the owner turns it on once with `git config core.hooksPath .githooks`.
+
+### Never skip the push check
+
+Never skip or turn off the push check. Fix what it finds, then push normally.
+
+```rule
+id: never-skip-push-check
+when: run
+level: enforce
+pattern: \bgit\b.*\bpush\b.*\s--no-verify\b|\bgit\b.*core\.hooksPath
+say: Don't skip the push check. Push normally, and fix anything it finds.
+fix: git push origin v4 v4:main
+ok: git push origin v4 v4:main
+ok: git commit -m "explain --no-verify"
+bad: git push --no-verify origin v4
+bad: git -c core.hooksPath=/dev/null push
+bad: git config core.hooksPath /dev/null
+```
