@@ -12,9 +12,16 @@ export function codexModel(instructions: string, executable = process.env.JARVIS
       try {
         const input = brief as { observation?: { screenshot?: { base64: string } } } | null;
         const image = input?.observation?.screenshot?.base64;
+        // Replace Codex's coding instructions and leave out its skills and other instructions. It still adds a list of
+        // tools, and a short note that Rufus needs for the date and time zone.
+        const base = join(directory, 'instructions.md');
+        await writeFile(base, 'Follow the message you are given.\n', { mode: 0o600 });
         const args = [
           'exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check',
           '--sandbox', 'read-only', '--json', '-c', 'web_search="disabled"', '-c', 'mcp_servers={}',
+          '-c', 'model_instructions_file=' + JSON.stringify(base),
+          ...['skills.include_instructions', 'include_permissions_instructions', 'include_collaboration_mode_instructions',
+            'include_apps_instructions', 'agents.enabled'].flatMap(key => ['-c', key + '=false']),
           ...['shell_tool', 'unified_exec', 'apps', 'plugins', 'hooks', 'multi_agent', 'goals', 'in_app_browser']
             .flatMap(feature => ['--disable', feature]),
         ];
