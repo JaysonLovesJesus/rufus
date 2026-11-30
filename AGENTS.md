@@ -65,7 +65,7 @@ Ratchet checks what AIs do. Each `rule` block here checks the instruction above 
 - Always use pnpm, and let it update the lockfile.
 - Never skip tests, turn off type or lint checks, or replace whole modules with fakes (`vi.mock`). Fix the real problem.
 
-**AIs don't get to decide that they don't need a guardrail.** Use the rules Ratchet suggests unless you can show that one causes a real problem. If one does, show the owner the evidence. Ratchet's `tests-fresh` rule is the only one left out so far: it doesn't count `pnpm check` as running the tests, so AIs would have to run them twice. `check-before-done` replaces it.
+Start with Ratchet's suggested rules. If one causes a real problem, show the owner the evidence before leaving it out. `check-before-done` replaces `tests-fresh`, which doesn't count `pnpm check`.
 
 After changing a rule, run `ratchet test`, then `ratchet sync` for each AI (`--harness claude`, `codex` and `antigravity`).
 
