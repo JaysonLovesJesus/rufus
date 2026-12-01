@@ -13,6 +13,8 @@ export interface Ask {
   status: 'waiting' | 'approved' | 'denied' | 'running' | 'done';
   /** The AI reset this is for. It can be approved before it's needed. */
   reset?: string;
+  /** Use the reset before this time, like when the Mac will be offline. */
+  useBy?: string;
 }
 
 interface Trust {
@@ -51,7 +53,15 @@ export function openTrust(directory: string, code = codeDigest()) {
       trust.asks = [...trust.asks.filter(({ status, reset }) => reset || (status !== 'done' && status !== 'denied')), ask];
       return ask;
     })!,
-    answer: (id: string, approved: boolean) => move(id, 'waiting', approved ? 'approved' : 'denied'),
+    /** The owner can change their answer about a reset until it's used. */
+    answer: (id: string, approved: boolean, useBy?: string) => store.change(({ asks }) => {
+      const ask = asks.find(candidate => candidate.id === id && (candidate.status === 'waiting'
+        || (candidate.reset && (candidate.status === 'approved' || candidate.status === 'denied'))));
+      if (!ask) return;
+      ask.status = approved ? 'approved' : 'denied';
+      if (ask.reset && useBy) ask.useBy = useBy;
+      return { ...ask };
+    }),
     start: (id: string) => move(id, 'approved', 'running'),
     finish: (id: string) => move(id, 'running', 'done'),
     /** Go back to approved. Only use this if it's safe to try again. */

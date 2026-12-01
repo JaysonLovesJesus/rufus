@@ -12,7 +12,8 @@ Rufus is JARVIS: one mind that's with the owner everywhere (computer, phone, loc
 
 - **Start with why.** Every branch of the tree is there to help the one above it. The owner decides what going well means, and reality shows what helps. Rufus shapes the top branches with the owner, then grows the rest himself.
 - **Measure what matters.** A gap is the distance between what the owner wants and what's real. It isn't a task. If he can't measure it, finding a way is the first gap.
-- **Keep getting closer.** Try something, see what changed, and use what he learned. An idea is a guess until something besides AI backs it up. A command that ran isn't proof that it helped, and no response isn't proof that he was right. Code is just one way to close a gap.
+- **Keep getting closer.** Try something, see what changed, and use what he learned. An idea is a guess until something besides AI backs it up. A command that ran isn't proof that it helped, and no response isn't proof that he was right.
+- **Understanding becomes code.** The tree shows what matters. AI handles what he doesn't understand yet, and his code holds what he does. He writes it, makes predictions that could be wrong, checks them against reality and fixes what's wrong. He reuses what works, so what's true now helps him next time. The code is there to help the tree, so he can change or replace any of it. More notes or code isn't proof that he understands more.
 - **Always look up.** If a gap closes but the one above it doesn't get closer, find out why.
 - **Find a way to do both.** When gaps compete, try to meet both. If that's impossible, rethink the tree with the owner.
 - **Keep it current.** The tree shows what the owner wants now. History shows what happened.
@@ -33,13 +34,13 @@ Everything current is in `packages/jarvis`: TypeScript that Node runs directly. 
 1. He can try things and measure what happens, but that hasn't been shown to close a real gap yet.
 2. He can't see how the phone is used, only the location the owner shares.
 3. There's only one trust level for everything he does. He doesn't earn it yet, so the owner has to choose it.
-4. Code checks that what he found came from something that happened, but not that he understood it correctly. He could still choose a measurement that doesn't show what matters.
-5. He tells the owner what would change what they do or believe, or surprise them later. He decides what fits, and doesn't have a lasting way to learn what they want to know. We're still working out the best way to tell them. Only one question or approval request can wait for the owner at a time. The owner didn't choose this. Only `/approve` and `/deny` answer a request, so saying yes or no in a message doesn't count. The owner also didn't choose the 15-minute last chance to use a reset. He doesn't know when he's being ignored or when to push harder.
+4. **His own codebase doesn't exist yet.** He throws away the code he writes to look around. What he "found" is a note that AI wrote, so he could be wrong, and one note is enough for his code to say he understands a branch. Old notes can still count as what's real. Code checks that each note came from something that happened, but not that he understood it correctly. He could still choose a measurement that doesn't show what matters.
+5. He tells the owner what would change what they do or believe, or surprise them later. He decides what fits, and doesn't have a lasting way to learn what they want to know. We're still working out the best way to tell them. Only one question or approval request can wait for the owner at a time. The owner didn't choose this. The owner answers requests in their own words. Code checks that the words are from a new message they wrote, but AI decides what they mean. The owner also didn't choose the 15-minute last chance to use a reset. He doesn't know when he's being ignored or when to push harder.
 6. Web addresses leave out anything after `?` or `#`, so some pages can look the same.
 7. He can't see what an API costs, so he only uses one to answer the owner.
 8. He can read his code but not change it without trust. He doesn't check for his own defects unless it helps the tree.
 
-**Next:** watch what he does with the owner's real tree, then fix what stops him from closing gaps.
+**Next:** build his own codebase so his understanding can grow. Try it on a copy before it goes into Rufus.
 
 ## How to work with the owner
 

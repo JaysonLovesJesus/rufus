@@ -148,7 +148,7 @@ async function run(directory: string, config: Config) {
     answer: (id, approved) => !!answerAsk(mind, id, approved),
     status: () => {
       const waiting = trust.asks().filter(({ status }) => status === 'waiting');
-      return ['Rufus is running.', ...waiting.map(({ id, why, command }) => `${why}\n${command}\n/approve ${id} or /deny ${id}`)].join('\n\n').slice(0, 4000);
+      return ['Rufus is running.', ...waiting.map(({ why, command }) => `Waiting for your answer:\n${why}\n${command}`)].join('\n\n').slice(0, 4000);
     },
   });
   mind.screen = inputs.screen;

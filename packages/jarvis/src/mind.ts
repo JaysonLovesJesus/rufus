@@ -35,6 +35,7 @@ interface Thought {
   branch?: string;
   why: string;
   change?: unknown;
+  answer?: { ask: string; approved: boolean; quote: string; useBy?: string };
   tell?: { text: string; about: string[] };
   move: Move;
 }
@@ -65,7 +66,7 @@ Choose one move. You'll see what really happened, then you can choose the next o
   "need": what's in the way of a real reading. You'll come back and get past it.
 - {"kind":"wait","until":"ISO time"} comes back to this branch later. Use it only if there's nothing useful to do on it now. Choose when something could really be different.
 
-Only /approve and /deny answer an approval request. Nothing the owner says in words does. If their words seem to answer one, don't say it's approved or denied. Make sure you understand what they meant, and remind them to use /approve or /deny. Look at "why" in the request to see what it's really asking. "Not now" can mean yes, but later.
+The owner answers approval requests in their own words. If their message clearly answers one in "waitingForOwner", also return "answer": {"ask":"its id","approved":true or false,"quote":"copied exactly from their message","useBy":optional ISO time}. Check exactly what the request was for. "Not now" to something planned for later isn't clear, and neither is a question, a maybe or an answer to something else. If it isn't clear, leave out "answer" and ask them. They can change their mind about a reset until it's used. Include "useBy" for a reset if they say when it has to be used or when the Mac will be offline. If it'll be offline but they didn't say when, ask. Never say something was approved, denied or changed unless you're returning it in "answer" or it's already in "waitingForOwner".
 
 If the owner's message clearly changes the tree, also return "change". Its "quote" must be copied exactly from their message: {"kind":"add","parent":id or null,"want","quote"} for something they want, not a task; {"kind":"change","id","want","quote"}; {"kind":"remove","id","quote"} if they don't want it anymore or say your branch is wrong; or {"kind":"reading","id","value","quote"}. Leave it out if you're unsure.
 
@@ -73,7 +74,7 @@ When something big has happened, tell the owner with "tell": {"text":"...","abou
 
 If "ownerIsWaiting" has messages, answer them before anything else. Look first if you need to. If "answerNow" is true, your move must be say.
 
-Return only JSON: {"branch": id of the branch this is for or null, "why": "one short sentence", "change": optional, "tell": optional, "move": {...}}`;
+Return only JSON: {"branch": id of the branch this is for or null, "why": "one short sentence", "change": optional, "answer": optional, "tell": optional, "move": {...}}`;
 
 const minute = 60_000;
 const text = (value: unknown, max: number) => typeof value === 'string' && value.trim() && value.trim().length <= max ? value.trim() : undefined;
@@ -90,8 +91,8 @@ function hasOpenQuestion(events: readonly Event[]): boolean {
   return last?.kind === 'said' && last.by === 'rufus';
 }
 
-export function readThought(answer: string, tree: Branch[], now: number): Thought {
-  const thought = readJson(answer) as Record<string, any> | null;
+export function readThought(reply: string, tree: Branch[], now: number): Thought {
+  const thought = readJson(reply) as Record<string, any> | null;
   const why = text(thought?.why, 600), raw = thought?.move;
   if (!thought || !why || !raw || typeof raw !== 'object') throw new Error("AI didn't choose a move.");
   const branch = tree.some(({ id }) => id === thought.branch) ? thought.branch as string : undefined;
@@ -105,7 +106,10 @@ export function readThought(answer: string, tree: Branch[], now: number): Though
   if (!move) throw new Error("AI's move wasn't valid.");
   const news = text(thought.tell?.text, 1500), about = thought.tell?.about;
   const tell = news && Array.isArray(about) && about.length && about.every(id => typeof id === 'string') ? { text: news, about } : undefined;
-  return { branch, why, change: thought.change, tell, move };
+  const raws = thought.answer, quote = text(raws?.quote, 1000), useBy = Date.parse(raws?.useBy);
+  const answer = typeof raws?.ask === 'string' && typeof raws.approved === 'boolean' && quote
+    ? { ask: raws.ask, approved: raws.approved, quote, ...(useBy > now ? { useBy: new Date(useBy).toISOString() } : {}) } : undefined;
+  return { branch, why, change: thought.change, answer, tell, move };
 }
 
 /** Put together only what Rufus needs to choose his next move. */
@@ -148,7 +152,7 @@ export function promptFor(mind: Mind, tree: Branch[], focus: Branch | undefined,
     doneOnFocus: about.map((event, index) => show(event, index >= about.length - 3 ? 6000 : 600)),
     doneLately: others.slice(-8).map(event => show(event, waiting.length ? 4000 : 300)),
     conversation: events.filter(event => event.kind === 'said').slice(-12).map(event => event.kind === 'said' && { id: event.id, at: event.at, by: event.by, text: cut(event.text, 800), forwarded: event.forwarded }),
-    waitingForOwner: { question: hasOpenQuestion(events), approvals: trust.asks().filter(({ status }) => status === 'waiting') },
+    waitingForOwner: { question: hasOpenQuestion(events), approvals: trust.asks().filter(({ status, reset }) => status === 'waiting' || (reset && status !== 'done')) },
     aiLimits: ai.limits().map(({ ai, limits, resets }) => ({ ai, resetsAvailable: resets.map(({ expiresAt }) => ({ expires: expiresAt && new Date(expiresAt).toISOString() })), limits: limits.map(({ name, used, resetsAt }) => ({ name, usedPercent: Math.round(used), resets: new Date(resetsAt).toISOString() })) })),
     lastHourOnScreen: [...screens.values()].sort((a, b) => b.minutes - a.minutes).slice(0, 15)
       .map(({ ids, minutes, ...screen }) => ({ id: ids, ...screen, minutes: Math.round(minutes * 10) / 10 })),
@@ -215,7 +219,7 @@ async function doApproved(mind: Mind, signal: AbortSignal): Promise<boolean> {
 export async function handleReset(mind: Mind, signal: AbortSignal) {
   const { ai, log } = mind;
   const trust = trustFor(mind);
-  const reset = ai.nextReset();
+  const reset = ai.nextReset(id => trust.asks().find(ask => ask.reset === id)?.useBy);
   if (!reset) return;
   const now = new Date((mind.now ?? Date.now)()).toISOString();
   const expires = reset.expiresAt ? ` It expires ${new Date(reset.expiresAt).toLocaleString('en-US', { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}.` : '';
@@ -227,7 +231,7 @@ export async function handleReset(mind: Mind, signal: AbortSignal) {
     ask = trust.ask(`Use ${reset.ai} reset ${reset.id}`, why, undefined, now, reset.id);
     log.add({ kind: 'asked', ask: ask.id, command: ask.command, why });
     if (acting) trust.answer(ask.id, true);
-    else await say(mind, `Can I use one of your ${reset.ai} resets later? I won't use it now. I'll use as much of your current limits as I can first, then use it if the longest limit runs out, or at the last chance before it would expire.${expires} This can't be undone.\n\n/approve ${ask.id}\n/deny ${ask.id}`, [], undefined, signal, { save: false });
+    else await say(mind, `Can I use one of your ${reset.ai} resets later? I won't use it now. I'll use as much of your current limits as I can first, then use it if the longest limit runs out, or at the last chance before it would expire.${expires} This can't be undone. You can answer in your own words. If your Mac will be offline, tell me when, and I'll use it before then.`, [], undefined, signal, { save: false });
   }
   if (!reset.due || !trust.start(ask.id)) return;
   try {
@@ -254,10 +258,10 @@ function wake({ directory }: Mind, only?: string) {
 }
 
 /** Save the owner's answer to something Rufus asked to do. */
-export function answerAsk(mind: Pick<Mind, 'directory' | 'log' | 'trust'>, id: string, approved: boolean) {
-  const ask = trustFor(mind as Mind).answer(id, approved);
+export function answerAsk(mind: Pick<Mind, 'directory' | 'log' | 'trust'>, id: string, approved: boolean, useBy?: string) {
+  const ask = trustFor(mind as Mind).answer(id, approved, useBy);
   if (ask) {
-    mind.log.add({ kind: 'answered', ask: id, branch: ask.branch, approved });
+    mind.log.add({ kind: 'answered', ask: id, branch: ask.branch, approved, ...(ask.useBy ? { useBy: ask.useBy } : {}) });
     wake(mind as Mind);
   }
   return ask;
@@ -314,7 +318,7 @@ export async function think(mind: Mind, signal: AbortSignal): Promise<boolean> {
     clearInterval(listen);
   }
 
-  const { branch, why, change, tell, move } = thought;
+  const { branch, why, change, answer, tell, move } = thought;
   const at = new Date(now()).toISOString();
   log.add({ kind: 'thought', branch, why, move: move.kind, provider });
   if (change && waiting.length) {
@@ -323,6 +327,14 @@ export async function think(mind: Mind, signal: AbortSignal): Promise<boolean> {
       log.add(changed ? { kind: 'tree', change: changed } : { kind: 'problem', what: "The owner's words didn't support that change to the tree." });
     } catch (error) {
       log.add({ kind: 'problem', what: error instanceof Error ? error.message : "Couldn't change the tree." });
+    }
+  }
+  if (answer) {
+    // It has to be the owner's own new message, sent after Rufus asked.
+    const asked = trust.asks().find(({ id }) => id === answer.ask);
+    const theirWords = asked && waiting.some(message => !message.forwarded && message.at > asked.at && message.text.includes(answer.quote));
+    if (!theirWords || !answerAsk(mind, answer.ask, answer.approved, answer.useBy)) {
+      log.add({ kind: 'problem', what: "The owner's words didn't answer that request, so nothing was approved, denied or changed." });
     }
   }
   if (tell && move.kind !== 'say') {
@@ -356,7 +368,7 @@ export async function think(mind: Mind, signal: AbortSignal): Promise<boolean> {
       const ask = trust.ask(move.command, why, branch, at);
       log.add({ kind: 'asked', ask: ask.id, branch, command: ask.command, why });
       finish('owner');
-      await say(mind, `I'd like to do this: ${why}\n\n${ask.command}\n\n/approve ${ask.id}\n/deny ${ask.id}`, [], branch, signal, { save: false });
+      await say(mind, `I'd like to do this: ${why}\n\n${ask.command}\n\nIs that okay? You can answer in your own words.`, [], branch, signal, { save: false });
       break;
     }
     case 'say':

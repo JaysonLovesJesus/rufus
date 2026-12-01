@@ -140,7 +140,7 @@ it('asks before doing something, does it after approval, and loses trust if his 
     await p.next({ branch: p.spanish, why: 'Open your Spanish notes', move });
     expect(p.mind.act).not.toHaveBeenCalled();
     const [ask] = p.mind.trust.asks();
-    expect(p.mind.send.mock.calls[0][0]).toBe(`I'd like to do this: Open your Spanish notes\n\nopen -a Notes\n\n/approve ${ask.id}\n/deny ${ask.id}`);
+    expect(p.mind.send.mock.calls[0][0]).toBe(`I'd like to do this: Open your Spanish notes\n\nopen -a Notes\n\nIs that okay? You can answer in your own words.`);
     expect(p.find(p.spanish).waitUntil).toBe('owner');
 
     // Only one thing waits for the owner at a time.
@@ -169,6 +169,81 @@ it('asks before doing something, does it after approval, and loses trust if his 
     expect(p.mind.act).toHaveBeenCalledTimes(2);
     expect(openTrust(p.mind.directory, 'changed code').level()).toBe('ask');
     expect(codeDigest()).toMatch(/^[a-f0-9]{64}$/);
+  } finally {
+    await p.cleanup();
+  }
+});
+
+it("understands answers in the owner's own words, but only from a new message they wrote", async () => {
+  const p = await profile();
+  try {
+    p.owner('Yes'); // this was before he asked
+    await p.next({ move: { kind: 'say', text: 'Okay.' } });
+    await p.next({ branch: p.spanish, move: { kind: 'do', command: 'open -a Notes' } });
+    const [{ id }] = p.mind.trust.asks();
+    const say = { kind: 'say', text: 'Okay.' };
+    const status = () => p.mind.trust.asks().find(ask => ask.id === id)?.status;
+
+    p.owner('Yes', { forwarded: true });
+    await p.next({ answer: { ask: id, approved: true, quote: 'Yes' }, move: say });
+    expect(status()).toBe('waiting');
+    p.owner('What would that do?');
+    for (const answer of [{ ask: id, approved: true, quote: 'Yes' }, { ask: 'made-up', approved: true, quote: 'What' }, { ask: id, approved: 'yes', quote: 'What' }]) {
+      await p.next({ answer, move: { kind: 'look', command: 'ls' } });
+      expect(status()).toBe('waiting');
+    }
+    await p.next({ move: say });
+    expect(p.mind.act).not.toHaveBeenCalled();
+
+    p.owner('Sure, go for it');
+    await p.next({ answer: { ask: id, approved: true, quote: 'Sure, go for it' }, move: say });
+    expect(p.brief().waitingForOwner.approvals).toMatchObject([{ id, command: 'open -a Notes' }]);
+    expect(p.log.recent.some(event => event.kind === 'answered' && event.approved)).toBe(true);
+    await think(p.mind, never);
+    expect(p.mind.act.mock.calls.map(([command]) => command)).toEqual(['open -a Notes']);
+
+    // It only runs once, and answering again doesn't change that.
+    p.owner('Yes, again');
+    await p.next({ answer: { ask: id, approved: true, quote: 'Yes, again' }, move: say });
+    await p.next({ branch: p.spanish, move: { kind: 'look', command: 'ls' } });
+    expect(p.mind.act).toHaveBeenCalledTimes(1);
+  } finally {
+    await p.cleanup();
+  }
+});
+
+it('uses a reset before the Mac goes offline, and lets the owner change their mind', async () => {
+  const p = await profile();
+  try {
+    const start = p.mind.now();
+    const limits = [
+      { name: '5 hours', used: 50, resetsAt: start + 5 * hour, minutes: 300 }, { name: '168 hours', used: 40, resetsAt: start + 168 * hour, minutes: 10_080 },
+    ];
+    const useReset = vi.fn(async (_id: string) => 'reset');
+    const ai = openAI(p.mind.directory, [{ name: 'chat', cost: 'shown', limits: async () => ({ limits, resets: [{ id: 'one', expiresAt: start + 17 * hour }] }), useReset, ask: p.ask }], p.log, p.mind.now, p.mind.trust.deniedResets);
+    const mind = { ...p.mind, ai };
+    const check = async () => {
+      p.forward(60_000);
+      await ai.check(never);
+      await handleReset(mind, never);
+    };
+    const reply = async (words: string, answer: object) => {
+      p.owner(words);
+      p.answers.push({ answer: { ask: p.mind.trust.asks()[0].id, quote: words, ...answer }, move: { kind: 'say', text: 'Okay.' } });
+      await think(mind, never);
+    };
+    await check();
+    await reply("No, don't use it", { approved: false });
+    expect(ai.nextReset()).toBeUndefined();
+    await reply('Actually, use it before I leave in 2 hours', { approved: true, useBy: new Date(start + 2 * hour).toISOString() });
+    expect(p.mind.trust.asks()).toMatchObject([{ status: 'approved', useBy: new Date(start + 2 * hour).toISOString() }]);
+    await check();
+    expect(useReset).not.toHaveBeenCalled(); // there's still time to use more first
+    limits[0].used = 100;
+    await check();
+    expect(useReset).toHaveBeenCalledTimes(1); // this limit won't reset before they leave
+    await reply('No, never mind', { approved: false });
+    expect(p.mind.trust.asks()[0].status).toBe('done'); // it's too late to change it
   } finally {
     await p.cleanup();
   }
@@ -284,11 +359,11 @@ it('asks about a reset early, only uses it when it is needed, and never counts o
     await check();
     await check();
     expect(p.mind.send).toHaveBeenCalledTimes(1); // he only asks once
-    expect(p.mind.send.mock.calls[0][0]).toMatch(/I won't use it now[\s\S]*can't be undone[\s\S]*\/approve/);
-    p.owner("Yes, go ahead"); // only /approve counts
+    expect(p.mind.send.mock.calls[0][0]).toMatch(/I won't use it now[\s\S]*can't be undone[\s\S]*your own words/);
+    p.owner("Yes, go ahead"); // this doesn't count until he reads it
     await check();
     expect(p.mind.trust.asks()[0].status).toBe('waiting');
-    p.log.add({ kind: 'said', by: 'rufus', text: 'Use /approve.', answers: [p.log.recent.filter(({ kind }) => kind === 'said').at(-1)!.id] });
+    p.log.add({ kind: 'said', by: 'rufus', text: 'Okay.', answers: [p.log.recent.filter(({ kind }) => kind === 'said').at(-1)!.id] });
     const [ask] = p.mind.trust.asks();
     limits[0].used = 100;
     await check();

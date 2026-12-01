@@ -228,11 +228,13 @@ export function openAI(directory: string, models: Model[], log: Log, now: () => 
     /** The earliest time he can think without the owner asking for something. */
     readyAt: () => Math.min(...models.map(when)),
     limits: () => models.map(model => ({ ai: model.name, limits: limits.get(model) ?? [], resets: resetsFor(model), readyAt: when(model) })),
-    /** The next reset to use, and whether it's time to use it. */
-    nextReset() {
+    /** The next reset to use, and whether it's time to use it. The owner can choose an earlier time than when it expires. */
+    nextReset(useBy: (id: string) => string | undefined = () => undefined) {
       for (const model of models) {
         const [reset] = resetsFor(model);
-        if (reset) return { ai: model.name, ...reset, due: resetIsDue(reset, limits.get(model) ?? [], now()) };
+        const by = reset && useBy(reset.id);
+        const deadline = Math.min(reset?.expiresAt ?? Infinity, by ? Date.parse(by) : Infinity);
+        if (reset) return { ai: model.name, ...reset, due: resetIsDue({ ...reset, expiresAt: deadline }, limits.get(model) ?? [], now()) };
       }
     },
     /** This can't be undone, so only call it if trust allows it. */

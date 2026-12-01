@@ -16,7 +16,7 @@ export type Happening =
   | { kind: 'ran'; how: 'look' | 'do'; branch?: string; command: string; ok: boolean; output: string }
   | { kind: 'tree'; branch?: string; change: string }
   | { kind: 'asked'; ask: string; branch?: string; command: string; why: string }
-  | { kind: 'answered'; ask: string; branch?: string; approved: boolean }
+  | { kind: 'answered'; ask: string; branch?: string; approved: boolean; useBy?: string }
   | { kind: 'ai'; provider: string; ok: boolean; seconds: number; input?: number; output?: number; problem?: string }
   | { kind: 'problem'; what: string; branch?: string };
 
