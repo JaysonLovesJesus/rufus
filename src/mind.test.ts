@@ -257,6 +257,50 @@ it('asks before doing something, does it after approval, and loses trust if his 
   }
 });
 
+it("doesn't wait for an answer to something he couldn't send", async () => {
+  for (const move of [{ kind: 'say', text: 'Who do you want to talk with?' }, { kind: 'do', command: 'open -a Notes' }]) {
+    for (const blocked of ['by something else', 'by the internet']) {
+      const p = await profile();
+      try {
+        const piano = p.tree.change(branches => addBranch(branches, null, 'Play piano', 'owner', 'x'))!.id;
+        const earlier = blocked === 'by something else' ? p.mind.trust.ask('something else', 'x', undefined, '2026-01-01T00:00:00.000Z') : undefined;
+        if (!earlier) p.mind.send.mockRejectedValueOnce(new Error('Offline'));
+        await p.next({ branch: p.spanish, move });
+        expect(p.last()).toMatchObject({ kind: 'problem', branch: p.spanish });
+        expect(p.find(p.spanish).waitUntil).toBeUndefined();
+        // Something he couldn't ask for can't stop him from asking again.
+        expect(p.mind.trust.asks()).toEqual(earlier ? [earlier] : []);
+        expect(p.mind.act).not.toHaveBeenCalled();
+
+        // He works on something else, then comes back and tries again.
+        await p.next({ branch: piano, move: { kind: 'wait', until: '2027-01-01T00:00:00.000Z' } });
+        expect(p.brief().focus.id).toBe(piano);
+        if (earlier) p.mind.trust.answer(earlier.id, false);
+        await p.next({ branch: p.spanish, move });
+        expect(p.brief().focus.id).toBe(p.spanish);
+        expect(JSON.stringify(p.brief().doneOnFocus)).toContain('"problem"');
+        expect(p.mind.send).toHaveBeenCalledTimes(earlier ? 1 : 2);
+        expect(p.find(p.spanish).waitUntil).toBe('owner');
+      } finally {
+        await p.cleanup();
+      }
+    }
+  }
+});
+
+it('can still ask through commands if he has no way to message the owner', async () => {
+  const p = await profile();
+  try {
+    const mind: Mind = { ...p.mind, send: undefined };
+    p.answers.push({ branch: p.spanish, move: { kind: 'do', command: 'open -a Notes' } });
+    await think(mind, never);
+    expect(p.mind.trust.asks()).toMatchObject([{ command: 'open -a Notes', status: 'waiting' }]);
+    expect(p.find(p.spanish).waitUntil).toBe('owner');
+  } finally {
+    await p.cleanup();
+  }
+});
+
 it("understands answers in the owner's own words, but only from a new message they wrote", async () => {
   const p = await profile();
   try {
@@ -438,6 +482,10 @@ it('asks about a reset early, only uses it when it is needed, and never counts o
       await ai.check(never);
       await handleReset(mind, never);
     };
+    p.mind.send.mockRejectedValueOnce(new Error('Offline'));
+    await check();
+    expect(p.mind.trust.asks()).toEqual([]); // it wasn't sent, so he tries again
+    p.mind.send.mockClear();
     await check();
     await check();
     expect(p.mind.send).toHaveBeenCalledTimes(1); // he only asks once

@@ -283,10 +283,10 @@ export async function handleReset(mind: Mind, signal: AbortSignal) {
     const acting = trust.level() === 'act';
     if (acting ? !reset.due : trust.asks().some(({ status }) => status === 'waiting') || hasOpenQuestion(log.recent)) return;
     const why = `Use a ${reset.ai} reset later, not now. Only use it if the longest limit runs out, or at the last chance to get the most out of it before it expires.${expires}`;
+    if (!acting && !await sendRequest(mind, `Can I use one of your ${reset.ai} resets later? I won't use it now. I'll use as much of your current limits as I can first, then use it if the longest limit runs out, or at the last chance before it would expire.${expires} This can't be undone. You can answer in your own words. If your Mac will be offline, tell me when, and I'll use it before then.`, undefined, signal)) return;
     ask = trust.ask(`Use ${reset.ai} reset ${reset.id}`, why, undefined, now, reset.id);
     log.add({ kind: 'asked', ask: ask.id, command: ask.command, why });
     if (acting) trust.answer(ask.id, true);
-    else await say(mind, `Can I use one of your ${reset.ai} resets later? I won't use it now. I'll use as much of your current limits as I can first, then use it if the longest limit runs out, or at the last chance before it would expire.${expires} This can't be undone. You can answer in your own words. If your Mac will be offline, tell me when, and I'll use it before then.`, [], undefined, signal, { save: false });
   }
   if (!reset.due || !trust.start(ask.id)) return;
   try {
@@ -341,8 +341,9 @@ export async function think(mind: Mind, signal: AbortSignal): Promise<boolean> {
   const tree = treeStore.read();
   const thoughts = log.recent.flatMap((event, index) => event.kind === 'thought' ? [{ event, index }] : []);
   const last = thoughts.at(-1);
-  // Stay on the same branch while he's looking into something or doing something.
-  const working = last && ['look', 'learn', 'check', 'do'].includes(last.event.move) && tree.find(({ id, waitUntil }) => id === last.event.branch && !waitUntil);
+  // Stay on the same branch while he's looking into something or doing something. If he couldn't ask to do it, work on something else.
+  const gotResult = log.recent.slice((last?.index ?? -1) + 1).some(event => (event.kind === 'ran' || event.kind === 'answered') && event.branch === last?.event.branch);
+  const working = last && gotResult && ['look', 'learn', 'check', 'do'].includes(last.event.move) && tree.find(({ id, waitUntil }) => id === last.event.branch && !waitUntil);
   const focus = working || chooseBranch(tree, now());
   const somethingNew = log.recent.slice((last?.index ?? -1) + 1).some(({ kind }) => ['screen', 'seen', 'answered', 'ran', 'started'].includes(kind));
   if (!waiting.length && !focus && !somethingNew) return false;
@@ -448,22 +449,26 @@ export async function think(mind: Mind, signal: AbortSignal): Promise<boolean> {
       // Only one thing waits for the owner at a time, so he doesn't keep messaging them.
       if (pending() || hasOpenQuestion(log.recent)) {
         log.add({ kind: 'problem', what: 'The owner hasn\'t answered the last thing yet. Look for another way, or work on something else.', branch });
-        finish('owner');
+        finish();
+        break;
+      }
+      // Only wait for an answer if they can see the request.
+      if (!await sendRequest(mind, `I'd like to do this: ${why}\n\n${move.command}\n\nIs that okay? You can answer in your own words.`, branch, signal)) {
+        finish();
         break;
       }
       const ask = trust.ask(move.command, why, branch, at);
       log.add({ kind: 'asked', ask: ask.id, branch, command: ask.command, why });
       finish('owner');
-      await say(mind, `I'd like to do this: ${why}\n\n${ask.command}\n\nIs that okay? You can answer in your own words.`, [], branch, signal, { save: false });
       break;
     }
     case 'say':
       if (!waiting.length && (pending() || hasOpenQuestion(log.recent))) {
         log.add({ kind: 'problem', what: "The owner hasn't answered the last thing yet, so this wasn't sent. Look for another way, or work on something else.", branch });
-        finish('owner');
+        finish();
       } else {
-        await say(mind, move.text, waiting.map(({ id }) => id), branch, signal);
-        finish(waiting.length ? undefined : 'owner');
+        const sent = await say(mind, move.text, waiting.map(({ id }) => id), branch, signal);
+        finish(sent && !waiting.length ? 'owner' : undefined);
       }
       break;
     case 'tree': {
@@ -487,6 +492,10 @@ export async function think(mind: Mind, signal: AbortSignal): Promise<boolean> {
   }
   return true;
 }
+
+/** Send an approval request. Without a way to message them, the owner can still see it with the asks command. */
+const sendRequest = async (mind: Mind, words: string, branch: string | undefined, signal: AbortSignal) =>
+  !mind.send || !!await say(mind, words, [], branch, signal, { save: false });
 
 async function say(mind: Mind, words: string, answers: string[], branch: string | undefined, signal: AbortSignal,
   { save = true, about }: { save?: boolean; about?: string[] } = {}) {

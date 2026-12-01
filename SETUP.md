@@ -77,7 +77,7 @@ He tells you when something would change what you do or believe, or surprise you
 
 When he wakes up, he tells you why: he was updated, your Mac restarted or he stopped unexpectedly. If he was updated, he lists what changed using his Git history. You can add a reason with `start "why"`. This doesn't use AI. If he keeps stopping before he can think, he only tells you once.
 
-He can message you first, but only one question or approval request can wait for you at a time. If you message him while he's thinking, he stops and answers you first. A command that's already running finishes first.
+He can message you first, but only one question or approval request can wait for you at a time. If he can't send one, he doesn't wait for an answer. He works on something else if he can, then can try again later. If you message him while he's thinking, he stops and answers you first. A command that's already running finishes first.
 
 ## What he sees
 
