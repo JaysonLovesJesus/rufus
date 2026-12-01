@@ -6,12 +6,16 @@ When the vision, a decision or what's built changes, update this file. Put anyth
 
 ## The vision
 
+Read the [README](README.md) first. It explains how Rufus works and why.
+
 Rufus is JARVIS: one mind that's with the owner everywhere (computer, phone, location, home). He isn't a notification system. He sees what's going on, works out what the owner is trying to do, and helps. He also handles things in the background, so the owner can trust that they're taken care of.
 
-- **Understanding becomes code.** When his code doesn't understand something, he knows he's guessing. That's a gap, and he works to understand it and turn that into code. What turns out to be right becomes readable code, with AI inside it where meaning needs it. Over time, code handles more, though some things will always be new. That makes him faster and more consistent, and lets him read and explain his own mind.
-- **His code triages his actions and thoughts.** It decides what he should do or think about next. Predicting the owner isn't the goal.
-- **Reality corrects him.** He acts, sees what really happened, and changes his code when he was wrong. A command that ran isn't proof that it helped. No response isn't proof that he was right.
-- **Gaps drive him.** A gap is what the owner wants minus how things really are. Start from what the owner really wants, not from a deliverable. Gaps form a tree under "find out how I can help the owner." It can grow as big as it needs to while it stays organized and he can trim it as fast as it grows.
+- **Start with why.** Every branch of the tree is there to help the one above it. The owner decides what going well means, and reality shows what helps. Rufus shapes the top branches with the owner, then grows the rest himself.
+- **Measure what matters.** A gap is the distance between what the owner wants and what's real. It isn't a task. If he can't measure it, finding a way is the first gap.
+- **Keep getting closer.** Try something, see what changed, and use what he learned. An idea is a guess until something besides AI backs it up. A command that ran isn't proof that it helped, and no response isn't proof that he was right. Code is just one way to close a gap.
+- **Always look up.** If a gap closes but the one above it doesn't get closer, find out why.
+- **Find a way to do both.** When gaps compete, try to meet both. If that's impossible, rethink the tree with the owner.
+- **Keep it current.** The tree shows what the owner wants now. History shows what happened.
 - **One way in.** Messages, time passing, restarts and the results of his own actions all come in the same way. When nothing needs attention, he works on the biggest gap he can. If something new comes in, he quickly checks whether it matters more.
 - **One trust system.** Trust decides whether he suggests, asks or acts. He earns it, and loses it when the code underneath that ability changes. Don't add separate rules or schedules for each behavior.
 - **He says "I don't know"** instead of making things up, and looks for the answer when he can.
@@ -28,13 +32,14 @@ Everything current is in `packages/jarvis`: TypeScript that Node runs directly. 
 **Not there yet:**
 1. He doesn't learn from what his actions cause. He only knows whether a command ran.
 2. He doesn't work on gaps when nothing is happening.
-3. What he learns is saved answers for exact matches, not new understanding. His own code never changes.
+3. His gaps are just text. He can't measure them, update `now`, or check the gap above after one closes. He only adds gaps from what the owner says, so he can't grow branches himself.
 4. By default, different pages on the same site can look the same to him, so a saved answer can apply to the wrong page.
 5. Trust resets for every action when any file in a fixed list changes, but not when other code it depends on changes, such as `codex-model.ts`.
 6. When asked about himself, he picks files by keywords and can miss the right ones, or see none. He should see the code he needs, or say he can't see it.
 7. A closed goal can't be added again with the same words.
+8. What he learns is saved answers for exact matches, so it doesn't help in new situations.
 
-**Next:** show the owner real pieces of his code next to his explanations, and use their corrections to teach him to explain his code accurately and simply. Then design 1 and 2 with the owner. They're the core of the mind.
+**Next:** build the tree with the owner. Start with how a direction becomes the next level, then gaps he can measure.
 
 ## How to work with the owner
 
