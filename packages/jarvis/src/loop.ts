@@ -1,6 +1,6 @@
 import { readNightlyGuess } from './nightly.ts';
 import { inspectSelf } from './self.ts';
-import { applyGapUpdate, explicitGoal, gapBrief } from './gap-updates.ts';
+import { applyOwnerChange, treeForChat } from './tree-chat.ts';
 import { randomUUID } from 'node:crypto';
 import { actionCommand, handsDigest, performAction, readCapability, type Capability } from './hands.ts';
 import { briefFor, readGuess, type Decision, type Guess, type Observation } from './mind.ts';
@@ -73,15 +73,14 @@ export async function thinkOnce(input: {
           .slice(0, 1)
           .map(item => ({ reading: item?.detail, observedAt: item?.observedAt }))
         : undefined,
-      gapMaintenance: saved.ownerChat ? gapBrief(snapshot.tree) : undefined,
+      tree: saved.ownerChat ? treeForChat(snapshot.tree) : undefined,
     };
     signal.throwIfAborted();
     const response = await input.think(brief, signal);
     signal.throwIfAborted();
     guess = readGuess(response);
     if (saved.forwarded) delete guess.action;
-    applyGapUpdate(state, saved, (response as { gapUpdate?: unknown }).gapUpdate)
-      ?? applyGapUpdate(state, saved, explicitGoal(saved));
+    applyOwnerChange(state.directory, saved, (response as { treeChange?: unknown }).treeChange);
     if (saved.ownerChat && !guess.reply) guess.reply = 'I couldn’t produce a reply to that. Please try again.';
   }
   signal.throwIfAborted();

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { correct, dispatchDecision, thinkOnce } from './loop.ts';
 import { openState } from './state.ts';
+import { openTree } from './tree.ts';
 import { setTrust } from './trust.ts';
 import { connectedObserver } from './connect.ts';
 
@@ -149,17 +150,40 @@ it('answers each Telegram owner message in order and includes the prior exchange
   }
 });
 
-it('records direct owner goals when a model omits gap maintenance', async () => {
+it("changes the tree only when the owner's own words support it", async () => {
   const { state, cleanup } = await profile();
   try {
-    const detail = 'I need to fix the receipt exporter. It currently emits duplicates.';
-    const inputs = { state, observation: { ...observation, ownerChat: true as const, detail }, signal,
-      think: async () => ({ ...guess, reply: 'Understood.' }), rateLimit: false };
-    await thinkOnce(inputs);
-    await thinkOnce(inputs);
-    expect(state.read().tree.slice(1)).toMatchObject([{
-      want: 'fix the receipt exporter', evidence: ['I need to fix the receipt exporter.'],
-    }]);
+    const say = (detail: string, treeChange: unknown, extra = {}) => thinkOnce({
+      state, observation: { ...observation, ownerChat: true as const, detail, ...extra }, signal, rateLimit: false,
+      think: async () => ({ ...guess, reply: 'Okay.', treeChange }),
+    });
+    const tree = () => state.read().tree;
+    const add = { kind: 'add', parent: null, want: 'Speak Spanish', quote: 'I want to speak Spanish' };
+    await say('I need to buy milk.', undefined);
+    await say('How do I learn a language?', add);
+    await say('I want to speak Spanish', add, { forwarded: true });
+    expect(tree()).toEqual([]);
+    await say('I want to speak Spanish with my neighbor.', add);
+    const [spanish] = tree();
+    expect(spanish).toMatchObject({ parent: null, want: 'Speak Spanish', by: 'owner', why: 'I want to speak Spanish' });
+
+    // A bad ID doesn't change the tree or stop his reply.
+    const reply = await say('I talked for 10 minutes today.', { kind: 'reading', id: 'made-up', value: 10, quote: '10 minutes' });
+    expect(reply?.guess.reply).toBe('Okay.');
+    openTree(state.directory).change(branches => {
+      branches[0].measure = { what: 'longest conversation', unit: 'minutes', better: 'higher' };
+      return { kind: 'test' };
+    });
+    await say('I talked for 10 minutes today.', { kind: 'reading', id: spanish.id, value: 30, quote: '10 minutes' });
+    expect(tree()[0].readings).toEqual([]);
+    await say('I talked for 10 minutes today.', { kind: 'reading', id: spanish.id, value: 10, quote: '10 minutes' });
+    expect(tree()[0].readings).toMatchObject([{ value: 10 }]);
+
+    await say('Actually, I want to speak Italian.', { kind: 'change', id: spanish.id, want: 'Speak Italian', quote: 'I want to speak Italian' });
+    expect(tree()[0]).toMatchObject({ want: 'Speak Italian', readings: [], lookAgain: true });
+    expect(tree()[0].measure).toBeUndefined();
+    await say("I don't want to learn Italian anymore.", { kind: 'remove', id: spanish.id, quote: "I don't want to learn Italian anymore" });
+    expect(tree()).toEqual([]);
   } finally {
     await cleanup();
   }

@@ -5,7 +5,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { addGap, readGuess, resolveGap, type Guess } from './mind.ts';
+import { readGuess, type Guess } from './mind.ts';
+import { addBranch, addReading, changeBranch, openTree, removeBranch, showTree } from './tree.ts';
+import { growTree, measureTree } from './grow.ts';
 import { openState } from './state.ts';
 import { captureMac, observeMac, parseObservation } from './macos.ts';
 import { createModel } from './providers.ts';
@@ -39,10 +41,12 @@ const help = `Rufus V4
   actions                        Review decisions with proposed actions
   approve <id>                   Approve a pending action
   dismiss <id>                   Dismiss a pending action
-  gaps                           Show the tree of gaps
-  add-gap <parent-id> <want> <now> <evidence>
-  close-gap <id> <evidence>
-  prune-gap <id> <evidence>
+  tree                           Show what you want, how things are now and Rufus's branches
+  want <direction> [parent-id]   Add something you want
+  change <id> <want>             Change what you want
+  remove <id>                    Remove a branch and everything below it
+  reading <id> <number>          Give Rufus a number he can't measure himself
+  grow [times]                   Work on the tree now, up to 10 times
   trust <capability> <suggest|ask|act>
   act <capability> <argument>    Dispatch an owner-selected desktop action
 
@@ -91,7 +95,8 @@ async function main() {
   }
   const directory = values.state ?? join(homedir(), 'Library', 'Application Support', 'Rufus', 'v4');
   const state = openState(directory);
-  const { tree, decisions } = state.read();
+  const { decisions } = state.read();
+  const tree = openTree(directory);
   const printGuess = (id: string, guess: Guess, actionStatus?: string) => console.log(JSON.stringify({ id, ...guess, actionStatus }));
 
   switch (command) {
@@ -229,6 +234,7 @@ async function main() {
       const stop = () => controller.abort();
       let work: Promise<unknown> | undefined;
       let nextNightlyCheck = 0;
+      let nextMeasureCheck = 0;
       const workers = config ? setInterval(() => {
         if (controller.signal.aborted) return;
         if (Date.now() >= nextNightlyCheck) {
@@ -241,8 +247,20 @@ async function main() {
           }
         }
         if (work) return;
-        work = investigateNext(directory, model, controller.signal).then(result => {
-          if (result) console.log(`Investigation ${result.id} · ${result.status}`);
+        work = investigateNext(directory, model, controller.signal).then(async result => {
+          if (result) return console.log(`Investigation ${result.id} · ${result.status}`);
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]);
+          try {
+            if (Date.now() >= nextMeasureCheck) {
+              nextMeasureCheck = Date.now() + 3_600_000;
+              const measured = await measureTree({ state, signal });
+              if (measured) console.log(`Tree · measured ${measured.measured.length}`);
+            }
+            const grown = await growTree({ state, think: model.think, signal });
+            if (grown) console.log(`Tree · ${grown.added.length} added, ${grown.removed.length} removed, ${grown.measured ? 'measured' : 'not measured'}`);
+          } catch (error) {
+            if (!controller.signal.aborted) console.error('Tree: ' + (error instanceof Error ? error.message : 'could not work on it.'));
+          }
         }).catch(() => console.error('Investigation worker could not read state.')).finally(() => { work = undefined; });
       }, 5000) : undefined;
       process.once('SIGINT', stop);
@@ -292,9 +310,46 @@ async function main() {
     case 'history':
       console.log(JSON.stringify([...decisions].map(([id, decision]) => ({ id, ...decision })), null, 2));
       break;
-    case 'gaps':
-      console.log(JSON.stringify(tree, null, 2));
+    case 'tree':
+      console.log(showTree(tree.read()) || 'The tree is empty. Start with: want "<what you want>"');
       break;
+    case 'want': {
+      if (args.length < 1 || args.length > 2) throw new Error('Say what you want. You can also add a parent ID.');
+      const added = tree.change(branches => ({ kind: 'add', branch: addBranch(branches, args[1] ?? null, args[0], 'owner', args[0]) }));
+      console.log(added!.branch.id);
+      break;
+    }
+    case 'change':
+      if (args.length !== 2) throw new Error('Supply a branch ID and what you want now.');
+      tree.change(branches => ({
+        kind: 'change', before: structuredClone(branches.find(branch => branch.id === args[0])),
+        branch: changeBranch(branches, args[0], args[1], args[1]),
+      }));
+      break;
+    case 'remove':
+      if (args.length !== 1) throw new Error('Supply a branch ID.');
+      tree.change(branches => ({ kind: 'remove', removed: removeBranch(branches, args[0]) }));
+      break;
+    case 'reading': {
+      if (args.length !== 2 || !args[1].trim()) throw new Error('Supply a branch ID and a number.');
+      const value = Number(args[1]);
+      tree.change(branches => ({
+        kind: 'reading', branch: addReading(branches, args[0], { at: new Date().toISOString(), value }).id, value,
+      }));
+      break;
+    }
+    case 'grow': {
+      const times = args.length ? Number(args[0]) : 1;
+      if (args.length > 1 || !Number.isInteger(times) || times < 1 || times > 10) throw new Error('Choose a number from 1 to 10.');
+      const config = loadConfig(directory);
+      if (config.codexBin) process.env.JARVIS_CODEX_BIN = config.codexBin;
+      const model = createModel(values.provider ?? config.provider);
+      for (let index = 0; index < times; index++) {
+        if (!await growTree({ state, think: model.think, signal: AbortSignal.timeout(180_000), quietMs: 0 })) break;
+      }
+      console.log(showTree(tree.read()));
+      break;
+    }
     case 'correct':
       if (args.length !== 2) throw new Error('Supply a saved decision ID and a correction.');
       correct(state, args[0], args[1]);
@@ -320,26 +375,6 @@ async function main() {
         approve: command === 'approve', dismiss: command === 'dismiss',
       });
       console.log(status ?? 'Already resolved.');
-      break;
-    }
-    case 'add-gap': {
-      if (args.length !== 4) throw new Error('Supply a parent ID, desired state, current state, and evidence.');
-      const id = state.update(snapshot => {
-        const gap = addGap(snapshot.tree, args[0], args[1], args[2], args[3]);
-        return { event: { kind: 'gap-added', gap }, value: gap.id };
-      });
-      console.log(id);
-      break;
-    }
-    case 'close-gap':
-    case 'prune-gap': {
-      if (args.length !== 2) throw new Error('Supply a gap ID and evidence.');
-      const [id, evidence] = args;
-      const status = command === 'close-gap' ? 'closed' : 'pruned';
-      state.update(snapshot => {
-        resolveGap(snapshot.tree, id, status, evidence);
-        return { event: { kind: 'gap-resolved', id, status, evidence }, value: id };
-      });
       break;
     }
     default:

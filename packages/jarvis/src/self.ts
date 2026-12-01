@@ -4,7 +4,8 @@ import { join } from 'node:path';
 
 const topics = [
   [/learn|correct|night|rewrite|teach/i, ['nightly.ts', 'learning.ts', 'loop.ts']],
-  [/gap|priorit|decid|think|mind/i, ['mind.ts', 'loop.ts']],
+  [/tree|gap|branch|measur|grow/i, ['tree.ts', 'grow.ts']],
+  [/priorit|decid|think|mind/i, ['mind.ts', 'loop.ts']],
   [/action|trust|approv|browser/i, ['hands.ts', 'trust.ts', 'loop.ts']],
   [/telegram|connect|source|file|beeper|location/i, ['connect.ts', 'config.ts', 'intake.ts']],
   [/model|codex|prompt/i, ['providers.ts', 'codex-model.ts', 'mind.ts']],

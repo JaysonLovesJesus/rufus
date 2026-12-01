@@ -2,7 +2,8 @@ import type { InvestigationJob } from './task-worker.ts';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TrustGrant } from './trust.ts';
-import { addGap, resolveGap, rootGap, type Decision, type Guess } from './mind.ts';
+import { type Decision, type Guess } from './mind.ts';
+import { openTree } from './tree.ts';
 
 export type ActionStatus = 'suggested' | 'pending' | 'running' | 'performed' | 'failed' | 'dismissed';
 export type Event =
@@ -14,9 +15,7 @@ export type Event =
   | { kind: 'telegram-reply'; id: string; messageId?: number }
   | { kind: 'attempt'; at: number; channel?: 'telegram' }
   | { kind: 'decision'; id: string; decision: Decision }
-  | { kind: 'correction'; id: string; text: string }
-  | { kind: 'gap-added'; gap: ReturnType<typeof addGap> }
-  | { kind: 'gap-resolved'; id: string; status: 'closed' | 'pruned'; evidence: string };
+  | { kind: 'correction'; id: string; text: string };
 
 export function openState(directory: string) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -31,7 +30,7 @@ export function openState(directory: string) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       data = '';
     }
-    const tree = [structuredClone(rootGap)];
+    const tree = openTree(directory).read();
     const jobs = new Map<string, InvestigationJob>();
     const decisions = new Map<string, Decision>();
     const attempts: number[] = [];
@@ -84,12 +83,6 @@ export function openState(directory: string) {
           }
           break;
         }
-        case 'gap-added':
-          tree.push(event.gap);
-          break;
-        case 'gap-resolved':
-          resolveGap(tree, event.id, event.status, event.evidence);
-          break;
       }
     }
     try {

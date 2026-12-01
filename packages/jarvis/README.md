@@ -1,6 +1,6 @@
 # Rufus V4
 
-Rufus watches what’s happening, identifies a relevant open gap, and decides whether to help. A new profile begins with one gap, “Find out how I can help the owner.” It builds context from that owner’s connected sources, gap evidence, and corrections.
+Rufus helps with what you want by growing and measuring a tree of gaps. He also watches what's happening and decides whether to help. A new profile starts with an empty tree. See [how the tree works](../../README.md).
 
 ## Start a new profile
 
@@ -25,15 +25,31 @@ On macOS, `start` installs a copy of the current runtime as a login service and 
 | `--beeper-token-file <path> --beeper-chat <id>` | Incoming activity from the selected Beeper chat. Repeat `--beeper-chat` for additional chats or use `--beeper-recent <count>` to select up to eight recent chats at setup. Enable the local API in Beeper’s Developer settings and store the approved access token in a private file. |
 | `--no-desktop` | Turns off the foreground app and window sense. |
 
-A model receives the relevant observation, a matching gap branch, and up to three relevant past decisions or corrections. Browser-history observations contain origins. Set `--browser-details` for titles and paths, `--file-names` for basenames, or `--file-contents` for bounded excerpts from selected text files. Beeper observations contain activity metadata. Telegram observations can contain owner message text. Desktop observations depend on macOS permissions. Use foreground `run --screenshots` to include main-display captures. Images are temporary and excluded from the journal.
+A model receives the relevant observation, the matching part of the tree, and up to three relevant past decisions or corrections. Browser-history observations contain origins. Set `--browser-details` for titles and paths, `--file-names` for basenames, or `--file-contents` for bounded excerpts from selected text files. Beeper observations contain activity metadata. Telegram observations can contain owner message text. Desktop observations depend on macOS permissions. Use foreground `run --screenshots` to include main-display captures. Images are temporary and excluded from the journal.
 
 The setup default is `codex-cli`, which uses the local Codex login. The `codex`, `claude`, and `gemini` providers use the respective API with `JARVIS_<PROVIDER>_API_KEY` and optional `JARVIS_<PROVIDER>_MODEL`. The `fake` provider runs offline. Model requests are spaced by at least three minutes per profile and failures are retried at that cadence in the login service.
+
+## Grow your tree
+
+```sh
+node packages/jarvis/src/cli.ts want "Learn Spanish so I can talk with my neighbor"
+node packages/jarvis/src/cli.ts tree
+```
+
+Choose directions with `want`. To break one down yourself, add its ID at the end. You don't need to approve Rufus's branches. Change anything with `change <id> <want>` or `remove <id>`, or tell him on Telegram. Removing a branch also removes everything below it.
+
+When nothing has needed AI for 10 minutes, Rufus works on one branch, starting near the top. He can add branches, choose a way to measure it and remove his own branches. He can't change yours. If you've already broken a branch down, he measures it and grows the ones below. If he knows how to measure one of his own branches but can't get the number yet, he waits for a real reading before growing below it. He can have up to 100 branches. Use `grow [times]` to work on the tree now. Each time makes one AI request.
+
+Rufus can measure some things from the moments he's saved. These are samples and don't show how long anything took. AI writes the measurement code, which runs without access to files, the internet or other programs. It only gets the time, app, title and URL of those moments. It doesn't get your messages or location. This needs a version of Node that can block internet access, such as Node 26. Rufus measures everything he can about once a day. If he can't measure something himself, give him the number with `reading <id> <number>` or on Telegram. He only uses a goal number if it's in your words for that branch.
+
+If a branch gets closer but the nearest measured one above it doesn't, Rufus looks at the one above again. He waits at least a week after last working on it.
+
+`tree.json` shows the tree as it is now. `tree-history.jsonl` shows what happened. Rufus doesn't use gaps from older versions, but they stay in `history.jsonl`.
 
 ## Correct Rufus and review actions
 
 - `history` shows decisions. `correct <id> <text>` records what Rufus misunderstood and includes the correction in future related calls.
 - `teach <id> <doing> <matters> <jarvis>` saves an explicit owner-taught response. Rufus can reuse it on an exact recurrence without spending a model call. Learned responses are advisory. After 2 a.m. local time Rufus checks and replays eligible exact-match rules against recorded observations, then writes the verified declarations to `nightly-rules.ts`. `learn-now` runs that daily pass ahead of schedule.
-- `gaps`, `add-gap <parent> <want> <now> <evidence>`, `close-gap <id> <evidence>`, and `prune-gap <id> <evidence>` maintain the tree. Rufus also records explicit owner goals and can close or prune existing leaves from evidence in your direct Telegram messages.
 - `trust <capability> <suggest|ask|act>` controls whether Rufus proposes, awaits approval, or executes. Fresh profiles start at `suggest`. Grants expire when the behavior code changes.
 - `actions` lists proposals and outcomes. Use `approve <id>` or `dismiss <id>` for a pending action. An execution interrupted after it was claimed stays recorded as running for review.
 - Send ordinary messages in the Telegram bot’s private chat to talk to Rufus. Replies use a separate model allowance from background observations and include up to six recent exchanges.

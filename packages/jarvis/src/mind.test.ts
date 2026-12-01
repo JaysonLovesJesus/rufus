@@ -1,24 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { addGap, briefFor, rootGap, resolveGap, type Decision } from './mind.ts';
+import { briefFor, type Decision } from './mind.ts';
+import { addBranch, removeBranch, type Branch } from './tree.ts';
 import { openIntake } from './intake.ts';
 
 describe('targeted context', () => {
-  it('passes the matching branch and past corrections for its leaf', () => {
-    const tree = [structuredClone(rootGap)];
-    const project = addGap(tree, 'root', 'Ship Rufus', 'Building the mind', 'Owner requested V4');
-    const leaf = addGap(tree, project.id, 'Finish browser replay', 'Missing context tests', 'Replay failed');
-    addGap(tree, 'root', 'Plan travel', 'Pick flights', 'Owner wants to travel');
+  it("uses the matching branch and everything above it, and connects decisions to the owner's closest branch", () => {
+    const tree: Branch[] = [];
+    const project = addBranch(tree, null, 'Ship Rufus', 'owner', 'I want to ship Rufus');
+    const browser = addBranch(tree, project.id, 'Browser works', 'owner', 'The browser has to work');
+    const replay = addBranch(tree, browser.id, 'Finish browser replay', 'rufus', 'Replay catches mistakes');
+    addBranch(tree, null, 'Plan travel', 'owner', 'I want to travel');
     const observation = { app: 'Terminal', title: 'Browser replay' };
     const guess = { doing: 'Editing', matters: 'Replay', jarvis: 'Wait' };
     const history: Decision[] = [
-      { at: '01', observation, guess, gapId: leaf.id, correction: 'Running tests' },
+      { at: '01', observation, guess, gapId: browser.id, correction: 'Running tests' },
       { at: '02', observation, guess, gapId: project.id, correction: 'Unrelated' },
     ];
     const { gapId, brief } = briefFor(observation, tree, history);
-    expect(gapId).toBe(leaf.id);
-    expect(brief.branch.map(gap => gap.want)).toEqual([rootGap.want, project.want, leaf.want]);
+    expect(gapId).toBe(browser.id);
+    expect(brief.branch.map(branch => branch.want)).toEqual([project.want, browser.want, replay.want]);
     expect(brief.recent).toEqual([{ guess, correction: 'Running tests' }]);
-    resolveGap(tree, project.id, 'pruned', 'Project canceled');
+    removeBranch(tree, project.id);
     expect(briefFor(observation, tree, history).gapId).toBeUndefined();
   });
 });
