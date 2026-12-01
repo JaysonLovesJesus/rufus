@@ -287,6 +287,15 @@ export function nowFor({ measure, readings, need }: Branch): string {
   return need ? `not measured yet. Working on: ${need}` : 'not measured yet';
 }
 
+/** A short outline of the whole tree. */
+export function outline(tree: Branch[], parent: string | null = null, depth = 0): string {
+  return childrenOf(tree, parent).flatMap(branch => {
+    const { measure, readings } = branch;
+    const status = isMet(branch) ? 'met' : readings.length ? `${readings.at(-1)!.value} ${measure?.unit}` : branch.found.length ? 'not measured' : 'not understood';
+    return [`${'  '.repeat(depth)}${branch.id} ${branch.want} (${branch.by}, ${status})`, outline(tree, branch.id, depth + 1)].filter(Boolean);
+  }).join('\n');
+}
+
 /** Show the tree so it's easy to read. */
 export function showTree(tree: Branch[], parent: string | null = null, depth = 0): string {
   return childrenOf(tree, parent).map(branch => {

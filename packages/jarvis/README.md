@@ -64,7 +64,7 @@ He can message you first, but only one question or approval request can wait for
 
 It's all saved in `log/`, with one private file per day. Web addresses leave out anything after `?` or `#`. Use `log` to see what he's thought and done, or `log --all` to see everything.
 
-Each time he thinks, the AI he's using gets the tree, what's on screen, the last hour of screen activity, recent messages, and what he recently saw and did, including the output of his commands. **That output can include anything he looked at except blocked secrets.** Information in files, websites and other people's messages isn't supposed to change what he does. His code only lets your own messages change your branches, but AI could still be misled. Keep that in mind before choosing `trust act`.
+Each time he thinks, the AI he's using gets an outline of the tree, the details for the branch he's working on and the ones above it, what's on screen, the last hour of screen activity, recent messages, and what he recently saw and did, including the output of his commands. **That output can include anything he looked at except blocked secrets.** Information in files, websites and other people's messages isn't supposed to change what he does. His code only lets your own messages change your branches, but AI could still be misled. Keep that in mind before choosing `trust act`.
 
 ## Choose your AI
 
@@ -83,7 +83,7 @@ node packages/jarvis/src/cli.ts setup --provider codex-cli,claude-cli
 
 Rufus can think 24/7, but he spreads out your subscription's limits so they last until they reset. He checks how much is really left. If you use more, he slows down. Claude only shows this with an answer, so it can be out of date until he uses Claude again. See his pace with `limits`.
 
-If you have ChatGPT resets, he uses ChatGPT as much as he wants and only waits if a limit runs out. Once they're gone, he spreads out what's left from then on. A reset can't be undone, so trust decides whether he can use it. He asks ahead of time, then uses it only if the longest limit runs out, or if the reset would expire before the shortest limit resets. If he has to try again, he won't use a second one by accident. If you say no, he doesn't count on that reset.
+If you have ChatGPT resets, he uses ChatGPT as much as he wants and only waits if a limit runs out. Once they're gone, he spreads out what's left from then on. A reset can't be undone, so trust decides whether he can use it. He asks ahead of time, then uses as much of the current limits as he can. He only uses the reset if the longest limit runs out, or if the shortest one runs out and won't reset before the reset expires. Otherwise, he uses it 15 minutes before it expires, so there's time to try again if something goes wrong. Nothing is used until you send `/approve`, so saying yes in a message isn't enough. If he has to try again, he won't use a second one by accident. If you say no, he doesn't count on that reset.
 
 Your messages don't wait for his pace. If he does need to wait, he can look once before answering. He only uses an API to answer you, because he can't see what it costs. He treats `command:` as free.
 

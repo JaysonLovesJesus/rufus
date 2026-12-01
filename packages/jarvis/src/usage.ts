@@ -51,14 +51,18 @@ export function readyAt(limits: Limit[], now: number, hasReset = false): number 
   }));
 }
 
+/** Leave enough time to try again if the Mac is offline. */
+const lastChance = 15 * 60_000;
+
 /**
- * Use a reset when the longest limit has run out, or if it would expire before the shortest one resets.
- * Shorter limits reset soon anyway, so running out of one isn't worth a reset.
+ * Use a reset when the longest limit has run out. If it would expire before the shortest limit resets, use as much as possible first.
+ * Then use it when the shortest limit runs out, or at the last chance. Otherwise, the shortest limit resets soon anyway.
  */
 export function resetIsDue({ expiresAt = Infinity }: Reset, limits: Limit[], now: number): boolean {
   const current = limits.filter(({ resetsAt }) => resetsAt > now).sort((left, right) => left.minutes - right.minutes);
   if (!current.some(({ used }) => used > 0)) return false;
-  return current.at(-1)!.used >= 100 || expiresAt <= current[0].resetsAt;
+  const [shortest] = current;
+  return current.at(-1)!.used >= 100 || expiresAt - now <= lastChance || (shortest.used >= 100 && expiresAt <= shortest.resetsAt);
 }
 
 /** Ask Codex something about the account. This doesn't use any AI. */

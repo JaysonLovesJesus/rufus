@@ -78,6 +78,41 @@ it('looks, uses what really happened to update the tree, then keeps going', asyn
   }
 });
 
+it('only gets what he needs for this branch, and more of the tree to answer the owner', async () => {
+  const p = await profile();
+  try {
+    p.tree.change(branches => {
+      const piano = addBranch(branches, null, 'Play piano', 'owner', 'A reason only piano needs');
+      piano.need = 'Something only piano needs';
+      const listen = addBranch(branches, p.spanish, 'Understand people', 'rufus', 'They need to understand each other');
+      branches[0].found = [{ what: 'They have a neighbor', from: 'x' }];
+      for (const branch of [branches[0], piano]) branch.thoughtAt = '2026-01-01T00:00:00.000Z';
+      return listen;
+    });
+    const piano = p.tree.read().find(({ want }) => want === 'Play piano')!.id;
+    p.log.add({ kind: 'ran', how: 'look', branch: piano, command: 'look for piano', ok: true, output: 'piano output' });
+    const problem = p.log.add({ kind: 'problem', branch: piano, what: 'A problem that might matter' });
+    await p.next({ move: { kind: 'look', command: 'ls' } });
+    const [prompt] = p.ask.mock.calls.at(-1)!;
+    expect(p.brief()).toMatchObject({ focus: { want: 'Understand people' }, above: [{ want: 'Speak Spanish', found: [{ what: 'They have a neighbor' }] }], doneLately: [{ id: problem.id }] });
+    expect(p.brief().tree).toBe(`${p.spanish} Speak Spanish (owner, not measured)\n  ${p.brief().focus.id} Understand people (rufus, not understood)\n${piano} Play piano (owner, not understood)`);
+    for (const extra of ['A reason only piano needs', 'Something only piano needs', 'piano output']) expect(prompt).not.toContain(extra);
+
+    // What changes least comes first, so it can be reused.
+    p.forward(60_000);
+    await p.next({ move: { kind: 'look', command: 'ls' } });
+    const [first, second] = p.ask.mock.calls.slice(-2).map(([text]) => text);
+    expect(second.slice(0, first.indexOf('"doneOnFocus"'))).toBe(first.slice(0, first.indexOf('"doneOnFocus"')));
+
+    p.owner('How is piano going?');
+    await p.next({ move: { kind: 'say', text: "I don't know yet." } });
+    expect(p.ask.mock.calls.at(-1)![0]).toContain('Something only piano needs');
+    expect(p.ask.mock.calls.at(-1)![0]).toContain('piano output');
+  } finally {
+    await p.cleanup();
+  }
+});
+
 it('measures what is due without using AI, and logs when it fails', async () => {
   const p = await profile();
   try {
@@ -249,7 +284,11 @@ it('asks about a reset early, only uses it when it is needed, and never counts o
     await check();
     await check();
     expect(p.mind.send).toHaveBeenCalledTimes(1); // he only asks once
-    expect(p.mind.send.mock.calls[0][0]).toMatch(/can't be undone[\s\S]*\/approve/);
+    expect(p.mind.send.mock.calls[0][0]).toMatch(/I won't use it now[\s\S]*can't be undone[\s\S]*\/approve/);
+    p.owner("Yes, go ahead"); // only /approve counts
+    await check();
+    expect(p.mind.trust.asks()[0].status).toBe('waiting');
+    p.log.add({ kind: 'said', by: 'rufus', text: 'Use /approve.', answers: [p.log.recent.filter(({ kind }) => kind === 'said').at(-1)!.id] });
     const [ask] = p.mind.trust.asks();
     limits[0].used = 100;
     await check();

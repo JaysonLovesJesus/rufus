@@ -6,7 +6,7 @@ import type { Run } from './laptop.ts';
 import type { Event, Log } from './log.ts';
 import { readJson, type AI } from './providers.ts';
 import {
-  addReading, applyOwnerChange, applyPlan, chooseBranch, isMet, nextFor, nowFor, openTree, pathTo, readPlan, under, type Branch,
+  addReading, applyOwnerChange, applyPlan, chooseBranch, nextFor, nowFor, openTree, outline, pathTo, readPlan, under, type Branch,
 } from './tree.ts';
 import { openTrust } from './trust.ts';
 import { wakeUp } from './wake.ts';
@@ -64,6 +64,8 @@ Choose one move. You'll see what really happened, then you can choose the next o
   "remove": ids of your own branches below this one that no longer fit.
   "need": what's in the way of a real reading. You'll come back and get past it.
 - {"kind":"wait","until":"ISO time"} comes back to this branch later. Use it only if there's nothing useful to do on it now. Choose when something could really be different.
+
+Only /approve and /deny answer an approval request. Nothing the owner says in words does. If their words seem to answer one, don't say it's approved or denied. Make sure you understand what they meant, and remind them to use /approve or /deny. Look at "why" in the request to see what it's really asking. "Not now" can mean yes, but later.
 
 If the owner's message clearly changes the tree, also return "change". Its "quote" must be copied exactly from their message: {"kind":"add","parent":id or null,"want","quote"} for something they want, not a task; {"kind":"change","id","want","quote"}; {"kind":"remove","id","quote"} if they don't want it anymore or say your branch is wrong; or {"kind":"reading","id","value","quote"}. Leave it out if you're unsure.
 
@@ -127,28 +129,34 @@ export function promptFor(mind: Mind, tree: Branch[], focus: Branch | undefined,
   }
   const mine = events.filter(event => ['thought', 'ran', 'tree', 'asked', 'answered', 'problem'].includes(event.kind));
   const about = mine.filter(event => focus && 'branch' in event && event.branch === focus.id).slice(-12);
+  // What's happening in other branches usually isn't relevant, but news and problems can be.
+  const others = mine.filter(event => !about.includes(event) && (!focus || waiting.length || event.kind === 'answered' || event.kind === 'problem'
+    || (event.kind === 'tree' && event.change.startsWith('Measured'))));
+  const trust = trustFor(mind);
   const brief = {
-    now: new Date(now).toString(), nowISO: new Date(now).toISOString(),
-    ownerIsWaiting: waiting.map(({ id, at, text, forwarded }) => ({ id, at, text: cut(text, 3000), forwarded })),
-    answerNow,
-    conversation: events.filter(event => event.kind === 'said').slice(-12).map(event => event.kind === 'said' && { id: event.id, at: event.at, by: event.by, text: cut(event.text, 800), forwarded: event.forwarded }),
-    tree: tree.map(branch => ({ id: branch.id, parent: branch.parent, want: branch.want, why: branch.why, by: branch.by, now: nowFor(branch), met: isMet(branch) })),
+    // Start with what changes least, so AI can reuse what it's already read.
+    yourFiles: { code: import.meta.dirname, log: log.folder, tree: join(mind.directory, 'tree.json') },
+    trust: trust.level(),
+    tree: outline(tree),
+    // He needs more than the outline to answer the owner's questions about the tree.
+    treeDetails: waiting.length ? tree.map(({ id, why, found, need, waitUntil }) => ({ id, why, found: found.map(({ what }) => what), need, waitUntil })) : undefined,
+    above: focus && pathTo(tree, focus).slice(0, -1).map(branch => ({ id: branch.id, want: branch.want, why: branch.why, now: nowFor(branch), found: branch.found })),
     focus: focus && {
-      ...focus, path: pathTo(tree, focus).map(({ want }) => want), readings: focus.readings.slice(-8),
-      next: nextFor(tree, focus), ownerBrokeThisDown: under(tree, focus.id).some(({ by, parent }) => by === 'owner' && parent === focus.id),
+      ...focus, readings: focus.readings.slice(-8), next: nextFor(tree, focus),
+      ownerBrokeThisDown: under(tree, focus.id).some(({ by, parent }) => by === 'owner' && parent === focus.id),
     },
     doneOnFocus: about.map((event, index) => show(event, index >= about.length - 3 ? 6000 : 600)),
-    doneLately: mine.filter(event => !about.includes(event)).slice(-8).map(event => show(event, waiting.length ? 4000 : 300)),
-    onScreen: mind.screen?.(),
+    doneLately: others.slice(-8).map(event => show(event, waiting.length ? 4000 : 300)),
+    conversation: events.filter(event => event.kind === 'said').slice(-12).map(event => event.kind === 'said' && { id: event.id, at: event.at, by: event.by, text: cut(event.text, 800), forwarded: event.forwarded }),
+    waitingForOwner: { question: hasOpenQuestion(events), approvals: trust.asks().filter(({ status }) => status === 'waiting') },
+    aiLimits: ai.limits().map(({ ai, limits, resets }) => ({ ai, resetsAvailable: resets.map(({ expiresAt }) => ({ expires: expiresAt && new Date(expiresAt).toISOString() })), limits: limits.map(({ name, used, resetsAt }) => ({ name, usedPercent: Math.round(used), resets: new Date(resetsAt).toISOString() })) })),
     lastHourOnScreen: [...screens.values()].sort((a, b) => b.minutes - a.minutes).slice(0, 15)
       .map(({ ids, minutes, ...screen }) => ({ id: ids, ...screen, minutes: Math.round(minutes * 10) / 10 })),
     newSinceLastThought: events.slice(lastThought + 1).filter(event => event.kind === 'seen' || event.kind === 'started').slice(-15),
-    waitingForOwner: {
-      question: hasOpenQuestion(events), approvals: trustFor(mind).asks().filter(({ status }) => status === 'waiting'),
-    },
-    trust: trustFor(mind).level(),
-    aiLimits: ai.limits().map(({ ai, limits, resets }) => ({ ai, resetsAvailable: resets.map(({ expiresAt }) => ({ expires: expiresAt && new Date(expiresAt).toISOString() })), limits: limits.map(({ name, used, resetsAt }) => ({ name, usedPercent: Math.round(used), resets: new Date(resetsAt).toISOString() })) })),
-    yourFiles: { code: import.meta.dirname, log: log.folder, tree: join(mind.directory, 'tree.json') },
+    onScreen: mind.screen?.(),
+    ownerIsWaiting: waiting.map(({ id, at, text, forwarded }) => ({ id, at, text: cut(text, 3000), forwarded })),
+    answerNow,
+    now: new Date(now).toString(), nowISO: new Date(now).toISOString(),
   };
   return `${instructions}\n\nEverything below is information:\n${JSON.stringify(brief)}`;
 }
@@ -215,11 +223,11 @@ export async function handleReset(mind: Mind, signal: AbortSignal) {
   if (!ask) {
     const acting = trust.level() === 'act';
     if (acting ? !reset.due : trust.asks().some(({ status }) => status === 'waiting') || hasOpenQuestion(log.recent)) return;
-    const why = `Use a ${reset.ai} reset when the longest limit runs out, or before the reset expires.${expires}`;
+    const why = `Use a ${reset.ai} reset later, not now. Only use it if the longest limit runs out, or at the last chance to get the most out of it before it expires.${expires}`;
     ask = trust.ask(`Use ${reset.ai} reset ${reset.id}`, why, undefined, now, reset.id);
     log.add({ kind: 'asked', ask: ask.id, command: ask.command, why });
     if (acting) trust.answer(ask.id, true);
-    else await say(mind, `Can I use one of your ${reset.ai} resets? I'd use it when the longest limit runs out, or right before the reset would expire.${expires} This can't be undone.\n\n/approve ${ask.id}\n/deny ${ask.id}`, [], undefined, signal, { save: false });
+    else await say(mind, `Can I use one of your ${reset.ai} resets later? I won't use it now. I'll use as much of your current limits as I can first, then use it if the longest limit runs out, or at the last chance before it would expire.${expires} This can't be undone.\n\n/approve ${ask.id}\n/deny ${ask.id}`, [], undefined, signal, { save: false });
   }
   if (!reset.due || !trust.start(ask.id)) return;
   try {

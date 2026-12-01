@@ -50,8 +50,10 @@ it('uses as much as he wants while he has a reset, without wasting it', () => {
   expect(usable([{ id: 'never' }, later, soon, { id: 'expired', expiresAt: hour }], hour).map(({ id }) => id)).toEqual(['soon', 'later', 'never']);
   expect(resetIsDue(later, [short(100), week(90)], hour)).toBe(false); // the short limit resets soon anyway
   expect(resetIsDue(later, [short(10), week(100)], hour)).toBe(true);
-  expect(resetIsDue(soon, [short(10), week(5)], hour)).toBe(true); // this is the last chance
-  expect(resetIsDue(soon, [short(0), week(0)], hour)).toBe(false); // there's nothing to reset
+  expect(resetIsDue(soon, [short(10), week(5)], hour)).toBe(false); // use as much as possible first
+  expect(resetIsDue(soon, [short(100), week(5)], hour)).toBe(true); // the short limit won't reset before this expires
+  expect(resetIsDue(soon, [short(10), week(5)], 4 * hour - 15 * 60_000)).toBe(true); // this is the last chance
+  expect(resetIsDue(soon, [short(0), week(0)], 4 * hour - 1)).toBe(false); // there's nothing to reset
   expect(resetIsDue(soon, [], hour)).toBe(false);
 });
 

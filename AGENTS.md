@@ -34,7 +34,7 @@ Everything current is in `packages/jarvis`: TypeScript that Node runs directly. 
 2. He can't see how the phone is used, only the location the owner shares.
 3. There's only one trust level for everything he does. He doesn't earn it yet, so the owner has to choose it.
 4. Code checks that what he found came from something that happened, but not that he understood it correctly. He could still choose a measurement that doesn't show what matters.
-5. He tells the owner what would change what they do or believe, or surprise them later. He decides what fits, and doesn't have a lasting way to learn what they want to know. We're still working out the best way to tell them. Only one question or approval request can wait for the owner at a time. The owner didn't choose this. He doesn't know when he's being ignored or when to push harder.
+5. He tells the owner what would change what they do or believe, or surprise them later. He decides what fits, and doesn't have a lasting way to learn what they want to know. We're still working out the best way to tell them. Only one question or approval request can wait for the owner at a time. The owner didn't choose this. Only `/approve` and `/deny` answer a request, so saying yes or no in a message doesn't count. The owner also didn't choose the 15-minute last chance to use a reset. He doesn't know when he's being ignored or when to push harder.
 6. Web addresses leave out anything after `?` or `#`, so some pages can look the same.
 7. He can't see what an API costs, so he only uses one to answer the owner.
 8. He can read his code but not change it without trust. He doesn't check for his own defects unless it helps the tree.
