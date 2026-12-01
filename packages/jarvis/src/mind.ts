@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Run } from './laptop.ts';
@@ -8,6 +9,7 @@ import {
   addReading, applyOwnerChange, applyPlan, chooseBranch, isMet, nextFor, nowFor, openTree, pathTo, readPlan, under, type Branch,
 } from './tree.ts';
 import { openTrust } from './trust.ts';
+import { wakeUp } from './wake.ts';
 
 export interface Mind {
   directory: string;
@@ -33,6 +35,7 @@ interface Thought {
   branch?: string;
   why: string;
   change?: unknown;
+  tell?: { text: string; about: string[] };
   move: Move;
 }
 
@@ -64,9 +67,11 @@ Choose one move. You'll see what really happened, then you can choose the next o
 
 If the owner's message clearly changes the tree, also return "change". Its "quote" must be copied exactly from their message: {"kind":"add","parent":id or null,"want","quote"} for something they want, not a task; {"kind":"change","id","want","quote"}; {"kind":"remove","id","quote"} if they don't want it anymore or say your branch is wrong; or {"kind":"reading","id","value","quote"}. Leave it out if you're unsure.
 
+When something big has happened, tell the owner with "tell": {"text":"...","about":["id of each event it's about"]}. You can add it to any move. It's big if it changes something in their life or their tree, if you did something that matters, if you found something they'd want to know, or if something went wrong that affects them. Looking around, small steps and normal progress aren't big. Tell them what happened and why it matters in a sentence or two. Only say what those events show, never what you're about to do. Use events you've already seen the results of. Don't repeat anything in "conversation". Don't ask anything in it, because that's what say is for. If you're using say, put everything in that message.
+
 If "ownerIsWaiting" has messages, answer them before anything else. Look first if you need to. If "answerNow" is true, your move must be say.
 
-Return only JSON: {"branch": id of the branch this is for or null, "why": "one short sentence", "change": optional, "move": {...}}`;
+Return only JSON: {"branch": id of the branch this is for or null, "why": "one short sentence", "change": optional, "tell": optional, "move": {...}}`;
 
 const minute = 60_000;
 const text = (value: unknown, max: number) => typeof value === 'string' && value.trim() && value.trim().length <= max ? value.trim() : undefined;
@@ -79,7 +84,7 @@ export function unanswered(events: readonly Event[]) {
 
 /** Rufus messaged the owner first, and they haven't replied yet. */
 function hasOpenQuestion(events: readonly Event[]): boolean {
-  const last = events.filter(event => event.kind === 'said' && !(event.by === 'rufus' && event.answers?.length)).at(-1);
+  const last = events.filter(event => event.kind === 'said' && !(event.by === 'rufus' && (event.answers?.length || event.about))).at(-1);
   return last?.kind === 'said' && last.by === 'rufus';
 }
 
@@ -96,7 +101,9 @@ export function readThought(answer: string, tree: Branch[], now: number): Though
   if (raw.kind === 'tree' && branch) move = { kind: 'tree', plan: raw.plan };
   if (raw.kind === 'wait' && Date.parse(raw.until) > now) move = { kind: 'wait', until: new Date(raw.until).toISOString() };
   if (!move) throw new Error("AI's move wasn't valid.");
-  return { branch, why, change: thought.change, move };
+  const news = text(thought.tell?.text, 1500), about = thought.tell?.about;
+  const tell = news && Array.isArray(about) && about.length && about.every(id => typeof id === 'string') ? { text: news, about } : undefined;
+  return { branch, why, change: thought.change, tell, move };
 }
 
 /** Put together only what Rufus needs to choose his next move. */
@@ -263,7 +270,7 @@ export async function think(mind: Mind, signal: AbortSignal): Promise<boolean> {
     clearInterval(listen);
   }
 
-  const { branch, why, change, move } = thought;
+  const { branch, why, change, tell, move } = thought;
   const at = new Date(now()).toISOString();
   log.add({ kind: 'thought', branch, why, move: move.kind, provider });
   if (change && waiting.length) {
@@ -273,6 +280,13 @@ export async function think(mind: Mind, signal: AbortSignal): Promise<boolean> {
     } catch (error) {
       log.add({ kind: 'problem', what: error instanceof Error ? error.message : "Couldn't change the tree." });
     }
+  }
+  if (tell && move.kind !== 'say') {
+    const told = new Set(log.recent.flatMap(event => event.kind === 'said' ? event.about ?? [] : []));
+    const happened = tell.about.every(id => log.recent.some(event => event.id === id && ['ran', 'tree', 'seen', 'screen', 'answered', 'problem'].includes(event.kind)));
+    if (!happened || tell.about.every(id => told.has(id))) {
+      log.add({ kind: 'problem', branch, what: happened ? 'You already told the owner about this.' : "That update wasn't sent because it didn't come from anything that happened." });
+    } else await say(mind, tell.text, [], branch, signal, { about: tell.about });
   }
   const finish = (waitUntil?: string) => treeStore.change(branches => {
     const found = branches.find(({ id }) => id === branch);
@@ -298,7 +312,7 @@ export async function think(mind: Mind, signal: AbortSignal): Promise<boolean> {
       const ask = trust.ask(move.command, why, branch, at);
       log.add({ kind: 'asked', ask: ask.id, branch, command: ask.command, why });
       finish('owner');
-      await say(mind, `I'd like to do this: ${why}\n\n${ask.command}\n\n/approve ${ask.id}\n/deny ${ask.id}`, [], branch, signal, false);
+      await say(mind, `I'd like to do this: ${why}\n\n${ask.command}\n\n/approve ${ask.id}\n/deny ${ask.id}`, [], branch, signal, { save: false });
       break;
     }
     case 'say':
@@ -333,11 +347,13 @@ export async function think(mind: Mind, signal: AbortSignal): Promise<boolean> {
   return true;
 }
 
-async function say(mind: Mind, words: string, answers: string[], branch: string | undefined, signal: AbortSignal, save = true) {
+async function say(mind: Mind, words: string, answers: string[], branch: string | undefined, signal: AbortSignal,
+  { save = true, about }: { save?: boolean; about?: string[] } = {}) {
   try {
     if (!mind.send) throw new Error("Rufus doesn't have a way to message the owner.");
     await mind.send(words, signal);
-    if (save) mind.log.add({ kind: 'said', by: 'rufus', text: words, branch, ...(answers.length ? { answers } : {}) });
+    if (save) mind.log.add({ kind: 'said', by: 'rufus', text: words, branch, ...(answers.length ? { answers } : {}), ...(about ? { about } : {}) });
+    return true;
   } catch (error) {
     signal.throwIfAborted();
     mind.log.add({ kind: 'problem', branch, what: `The message wasn't sent: ${error instanceof Error ? error.message : 'unknown problem'}` });
@@ -346,15 +362,22 @@ async function say(mind: Mind, words: string, answers: string[], branch: string 
 }
 
 /** Keep thinking for as long as there's something to do and enough credits to do it. */
-export async function live(mind: Mind, signal: AbortSignal, report: (message: string) => void = () => {}) {
+export async function live(mind: Mind, signal: AbortSignal, report: (message: string) => void = () => {}, bootedAt = Date.now() - uptime() * 1000) {
+  const { why, message } = wakeUp(mind.directory, mind.log, bootedAt);
   for (const { id, command, branch } of trustFor(mind).asks().filter(({ status }) => status === 'running')) {
     trustFor(mind).finish(id);
     mind.log.add({ kind: 'problem', branch, what: `Rufus stopped while doing this, so check what happened before trying again: ${command}` });
   }
-  mind.log.add({ kind: 'started' });
+  const started = mind.log.add({ kind: 'started', why });
+  let wakeMessage = mind.send && message, nextTry = 0;
   let failures = 0;
   while (!signal.aborted && !existsSync(join(mind.directory, 'STOP'))) {
     try {
+      // The internet might not be ready yet, so keep trying.
+      if (wakeMessage && Date.now() >= nextTry) {
+        nextTry = Date.now() + 30_000;
+        if (await say(mind, wakeMessage, [], undefined, signal, { about: [started.id] })) wakeMessage = undefined;
+      }
       await measure(mind, signal);
       const before = mind.log.recent.at(-1);
       const thought = await think(mind, signal);

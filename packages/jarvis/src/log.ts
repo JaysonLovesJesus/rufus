@@ -4,11 +4,13 @@ import { join } from 'node:path';
 
 /** Everything that happens comes in here, including what Rufus thinks and does. */
 export type Happening =
-  | { kind: 'started' }
+  | { kind: 'started'; why?: string }
   /** What was in front on the screen, and for how long. */
   | { kind: 'screen'; app: string; title: string; url?: string; from: string; seconds: number }
   | { kind: 'seen'; source: string; app: string; title: string; url?: string; detail?: string; location?: true }
-  | { kind: 'said'; by: 'owner' | 'rufus'; text: string; forwarded?: true; answers?: string[]; branch?: string }
+  | { kind: 'said'; by: 'owner' | 'rufus'; text: string; forwarded?: true; answers?: string[]; branch?: string;
+    /** This is an update, not a question. It lists the events it's about. */
+    about?: string[] }
   | { kind: 'thought'; branch?: string; why: string; move: string; provider: string }
   /** The result of a command. It shows what happened, not whether it helped. */
   | { kind: 'ran'; how: 'look' | 'do'; branch?: string; command: string; ok: boolean; output: string }

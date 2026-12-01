@@ -48,6 +48,10 @@ Looking blocks files that usually hold passwords, keys or logins, like `.env` fi
 
 Trust starts at `ask`. Rufus messages you with the whole command and why he wants to run it, and you reply with `/approve <id>` or `/deny <id>`. You can also use `asks`, `approve` and `deny` here. Use `trust act` to let him do things without asking, or `trust ask` to change it back. If any of his code changes, he goes back to asking. If he stops in the middle of something, he checks what happened before trying it again.
 
+He tells you when something big happens, but not every small step. He decides what's big. His code checks that each update is about something that really happened and that he hasn't already told you about it, but it can't check every word.
+
+When he wakes up, he tells you why: he was updated, your Mac restarted or he stopped unexpectedly. If he was updated, he lists what changed using his Git history. You can add a reason with `start "why"`. This doesn't use AI. If he keeps stopping before he can think, he only tells you once.
+
 He can message you first, but only one question or approval request can wait for you at a time. If you message him while he's thinking, he stops and answers you first. A command that's already running finishes first.
 
 ## What he sees

@@ -232,6 +232,55 @@ it('skips an out-of-date update, rejects moves that are not valid, and stops whe
   }
 });
 
+it('tells the owner about big things that really happened, without counting them as questions', async () => {
+  const p = await profile();
+  try {
+    await p.next({ branch: p.spanish, move: { kind: 'look', command: 'ls' } });
+    const { id } = p.last();
+    const look = { kind: 'look', command: 'ls' };
+    const text = 'I found your Spanish notes.';
+    await p.next({ branch: p.spanish, tell: { text, about: [id] }, move: look });
+    expect(p.mind.send.mock.calls).toEqual([[text, never]]);
+    expect(p.log.recent.find(({ kind }) => kind === 'said')).toMatchObject({ by: 'rufus', text, about: [id] });
+
+    // He can't repeat it, make something up or announce a thought.
+    const thought = p.log.recent.find(({ kind }) => kind === 'thought')!.id;
+    for (const about of [[id], ['made-up'], [thought], [id, 'made-up']]) await p.next({ branch: p.spanish, tell: { text: 'Again', about }, move: look });
+    await p.next({ branch: p.spanish, tell: { text: 'No events' }, move: look });
+    expect(p.mind.send).toHaveBeenCalledTimes(1);
+    expect(p.log.recent.filter(({ kind }) => kind === 'problem')).toHaveLength(4);
+
+    // An update doesn't stop him from asking something, and another one can still be sent while he waits.
+    await p.next({ branch: p.spanish, move: { kind: 'say', text: 'Who do you want to talk with?' } });
+    const latest = p.log.recent.filter(({ kind }) => kind === 'ran').at(-1)!.id;
+    p.log.add({ kind: 'seen', source: 'test', app: 'x', title: 'Something new' });
+    await p.next({ tell: { text: 'Something else happened.', about: [latest] }, move: look });
+    expect(p.mind.send.mock.calls.map(([words]) => words)).toEqual([text, 'Who do you want to talk with?', 'Something else happened.']);
+    await p.next({ branch: p.spanish, move: { kind: 'say', text: 'Another question?' } });
+    expect(p.mind.send).toHaveBeenCalledTimes(3); // the first question is still waiting
+  } finally {
+    await p.cleanup();
+  }
+});
+
+it('says why he woke up, and keeps trying if the internet is not ready', async () => {
+  const p = await profile();
+  vi.useFakeTimers({ toFake: ['Date'], now: 0 });
+  try {
+    const controller = new AbortController();
+    p.mind.send.mockRejectedValueOnce(new Error('Offline'));
+    p.answers.push(async () => { vi.setSystemTime(30_000); return { text: JSON.stringify({ why: 'x', branch: p.spanish, move: { kind: 'look', command: 'ls' } }) }; });
+    p.answers.push(async () => { controller.abort(); throw new Error('Stopped'); });
+    await live(p.mind, controller.signal, () => {}, 0);
+    expect(p.mind.send.mock.calls.map(([text]) => text)).toEqual(["I'm awake for the first time.", "I'm awake for the first time."]);
+    const started = p.log.recent.find(({ kind }) => kind === 'started')!;
+    expect(p.log.recent.filter(({ kind }) => kind === 'said')).toMatchObject([{ about: [started.id] }]);
+  } finally {
+    vi.useRealTimers();
+    await p.cleanup();
+  }
+});
+
 it("doesn't repeat something if he stopped while doing it", async () => {
   const p = await profile();
   try {

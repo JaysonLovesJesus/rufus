@@ -14,6 +14,7 @@ import { serviceStatus, startService, stopService } from './service.ts';
 import { recentBeeperChatIds } from './sources.ts';
 import { addBranch, addReading, changeBranch, openTree, removeBranch, showTree } from './tree.ts';
 import { openTrust } from './trust.ts';
+import { prepareWake } from './wake.ts';
 
 const help = `Rufus
 
@@ -34,7 +35,8 @@ Rufus
 Setup
   setup                          Create or update a profile
   doctor                         Check the connections
-  start, stop, status            Control the background service
+  start [why]                    Start in the background. Rufus tells you why he started and what changed.
+  stop, status                   Control the background service
   run                            Run here instead of in the background
 
 Options
@@ -245,7 +247,10 @@ async function main() {
       await doctor(loadConfig(directory));
       break;
     case 'start':
+      need(0, 1, 'Put the reason in quotes.');
       createModels(loadConfig(directory).provider);
+      if (await serviceStatus(directory) !== 'stopped') throw new Error('Rufus is already running.');
+      await prepareWake(directory, import.meta.dirname, args[0]);
       await startService(directory);
       console.log('Rufus is running.');
       break;
