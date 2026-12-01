@@ -21,6 +21,7 @@ Rufus is JARVIS: one mind that's with the owner everywhere (computer, phone, loc
 - **One trust system.** Trust decides whether he suggests, asks or acts. He earns it, and loses it when the code underneath that ability changes. Don't add separate rules or schedules for each behavior.
 - **He says "I don't know"** instead of making things up, and looks for the answer when he can.
 - **He improves himself.** When he has a defect, also ask why he didn't find and fix it himself.
+- **Less technology, more life.** Rufus is the computer, and devices are just how he sees, hears, speaks and shows things. Someday, the owner shouldn't need apps, a phone, a keyboard, a mouse or a touchscreen. Voice comes first when it fits. If seeing something would help, he makes a screen for it, then it goes away. When other people are around, he stays out of the way unless the owner brings him in. Then they can all work on the same thing together, and the owner's private life stays private. This is a long-term direction, not a list of devices to build.
 
 To judge a choice, ask what JARVIS would do, then check with the owner. The owner's answer wins. Examples show the direction. Don't turn each one into a feature.
 
