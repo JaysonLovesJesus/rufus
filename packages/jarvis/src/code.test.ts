@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -42,6 +42,8 @@ END`;
     try {
       expect(await p.code.think(question, noAI, signal())).toEqual({ understand: question });
       const first = await p.code.version();
+      // Git's temporary files can't end up in his code.
+      expect(readdirSync(p.code.folder).sort()).toEqual(['.git', 'mind.ts']);
       expect(await p.learn('echo "just looking"')).toEqual({ result: { ok: true, output: 'just looking' }, saved: undefined });
       expect((await p.learn('echo "// hi" >> mind.ts')).saved).toEqual({ problem: "There aren't any tests." });
       expect((await p.learn(p.write('return count();', 4))).saved).toMatchObject({ problem: expect.stringContaining("The tests don't pass") });

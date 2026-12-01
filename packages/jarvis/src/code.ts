@@ -42,9 +42,15 @@ export function openCode(directory: string) {
   /** Git can run commands from the settings of any repo it finds, even one he made. So Git runs in the lockdown too. */
   async function git(...args: string[]): Promise<string> {
     const identity = ['-c', 'user.name=Rufus', '-c', 'user.email=noreply@rufus.invalid'];
-    const { stdout } = await run('/usr/bin/sandbox-exec', ['-p', profile([folder]), '/usr/bin/git', ...identity, ...args],
-      { cwd: folder, env: { ...base, TMPDIR: folder }, maxBuffer: 20_000_000 });
-    return stdout.trim();
+    // Apple's tools save a file in the temporary folder when Git runs, so keep that out of his code.
+    const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'rufus-git-')));
+    try {
+      const { stdout } = await run('/usr/bin/sandbox-exec', ['-p', profile([folder, scratch]), '/usr/bin/git', ...identity, ...args],
+        { cwd: folder, env: { ...base, TMPDIR: scratch }, maxBuffer: 20_000_000 });
+      return stdout.trim();
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   }
 
   let started: Promise<void> | undefined;
