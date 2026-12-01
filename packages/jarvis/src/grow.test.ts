@@ -193,7 +193,7 @@ it("leaves out anything in AI's plan that isn't valid", () => {
   expect(readPlan({ measure: { ...minutes, code: huge } }).measure).toBeUndefined();
 });
 
-it('waits for quiet, grows from what it sees, and skips a plan if the tree changed', async () => {
+it('keeps growing while Rufus is busy, uses what he sees, and skips a plan if the tree changed', async () => {
   const { state, tree, cleanup } = await profile();
   try {
     const think = vi.fn(async (_brief: unknown) => ({ ...usual, treePlan: { branches: [{ want: 'Speak out loud', why: 'x' }], measure: { ...minutes, code: 'code' } } }));
@@ -215,9 +215,9 @@ it('waits for quiet, grows from what it sees, and skips a plan if the tree chang
     used.add({ app: 'Browser', site: 'example.com', away: false }, start - day);
     used.add(undefined, start - day + 15_000);
     used.save();
-    state.update(() => ({ event: { kind: 'attempt', at: start - 5 * 60_000 }, value: true }));
-    expect(await growTree(options)).toBeUndefined(); // something happened 5 minutes ago
-    time = start + 6 * 60_000;
+    // He just used AI for something else, but that doesn't stop the tree.
+    state.update(() => ({ event: { kind: 'attempt', at: start }, value: true }));
+    state.update(() => ({ event: { kind: 'attempt', at: start, channel: 'telegram' }, value: true }));
     expect(await growTree(options)).toMatchObject({ measured: true, added: [{ want: 'Speak out loud' }] });
     expect(run).toHaveBeenCalledWith('code', {
       seen: [{ at: at(0), app: 'Notes', title: 'Verbs' }],
@@ -226,9 +226,10 @@ it('waits for quiet, grows from what it sees, and skips a plan if the tree chang
     expect(think.mock.calls[0][0]).toMatchObject({ time: { since: at(-1), lastWeek: { 'example.com': 0 } } });
     expect(JSON.stringify(think.mock.calls[0][0])).not.toMatch(/private|forwarded message|AI guess/i);
     expect(tree.read()[0].readings).toEqual([{ at: new Date(time).toISOString(), value: 3 }]);
-    expect(await growTree(options)).toBeUndefined(); // it isn't quiet yet
+    expect(await growTree(options)).toBeUndefined(); // the tree already had its turn
+    expect(state.read()).toMatchObject({ attempts: [start], chatAttempts: [start], treeAttempts: [start] });
 
-    time += 11 * 60_000;
+    time += 3 * 60_000;
     const spoken = tree.read()[1];
     expect(await growTree({ ...options, think: async () => {
       tree.change(branches => ({ branch: changeBranch(branches, spoken.id, 'Understand speech', 'x') }));
@@ -237,7 +238,7 @@ it('waits for quiet, grows from what it sees, and skips a plan if the tree chang
     expect(tree.read().map(branch => branch.want)).toEqual(['Speak Spanish', 'Understand speech']);
 
     // If AI doesn't send a plan, the branch isn't marked as done.
-    time += 11 * 60_000;
+    time += 3 * 60_000;
     await expect(growTree({ ...options, think: async () => usual })).rejects.toThrow("didn't return a plan");
     expect(tree.read()[1].workedAt).toBeUndefined();
   } finally {

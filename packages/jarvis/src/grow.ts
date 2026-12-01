@@ -185,9 +185,9 @@ const version = (tree: Branch[], id: string) => {
   return branch && JSON.stringify([pathTo(tree, branch), under(tree, id)]);
 };
 
-/** Work on one branch. Rufus waits until it's been quiet, so new things come first. */
+/** Work on one branch. The tree gets its own turn, so it keeps growing while the owner is busy. */
 export async function growTree(options: {
-  state: State; think: Think; signal: AbortSignal; quietMs?: number; now?: () => number; run?: RunMeasure;
+  state: State; think: Think; signal: AbortSignal; waitMs?: number; now?: () => number; run?: RunMeasure;
 }) {
   const { state, signal } = options;
   const now = options.now ?? Date.now;
@@ -196,9 +196,10 @@ export async function growTree(options: {
   const branch = nextBranch(before, now());
   if (!branch) return;
 
-  const quietMs = options.quietMs ?? 10 * 60_000;
-  const reserved = state.update(({ attempts, chatAttempts }) =>
-    [...attempts, ...chatAttempts].some(at => now() - at < quietMs) ? undefined : { event: { kind: 'attempt', at: now() }, value: true });
+  // This is the same wait as background decisions. It also keeps him from trying over and over if AI isn't working.
+  const waitMs = options.waitMs ?? 3 * 60_000;
+  const reserved = state.update(({ treeAttempts }) => treeAttempts.some(at => now() - at < waitMs) ? undefined
+    : { event: { kind: 'attempt', at: now(), channel: 'tree' }, value: true });
   if (!reserved) return;
 
   const known = whatHeKnows(state);

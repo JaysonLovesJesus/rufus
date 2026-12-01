@@ -357,7 +357,7 @@ async function main() {
       useAccounts(config);
       const model = createModel(values.provider ?? config.provider);
       for (let index = 0; index < times; index++) {
-        if (!await growTree({ state, think: model.think, signal: AbortSignal.timeout(180_000), quietMs: 0 })) break;
+        if (!await growTree({ state, think: model.think, signal: AbortSignal.timeout(180_000), waitMs: 0 })) break;
       }
       console.log(showTree(tree.read()));
       break;

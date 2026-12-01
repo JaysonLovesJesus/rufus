@@ -13,7 +13,7 @@ export type Event =
   | { kind: 'source'; id: string; cursor: unknown; observation?: import('./mind.ts').Observation; inbox?: import('./mind.ts').Observation[] }
   | { kind: 'taught'; id: string; guess: Guess }
   | { kind: 'telegram-reply'; id: string; messageId?: number }
-  | { kind: 'attempt'; at: number; channel?: 'telegram' }
+  | { kind: 'attempt'; at: number; channel?: 'telegram' | 'tree' }
   | { kind: 'decision'; id: string; decision: Decision }
   | { kind: 'correction'; id: string; text: string };
 
@@ -35,6 +35,7 @@ export function openState(directory: string) {
     const decisions = new Map<string, Decision>();
     const attempts: number[] = [];
     const chatAttempts: number[] = [];
+    const treeAttempts: number[] = [];
     const telegramReplies = new Set<string>();
     const telegramDeliveries = new Map<string, number>();
     const grants = new Map<string, TrustGrant>();
@@ -69,7 +70,7 @@ export function openState(directory: string) {
           if (event.messageId !== undefined) telegramDeliveries.set(event.id, event.messageId);
           break;
         case 'attempt':
-          (event.channel === 'telegram' ? chatAttempts : attempts).push(event.at);
+          ({ telegram: chatAttempts, tree: treeAttempts }[event.channel!] ?? attempts).push(event.at);
           break;
         case 'decision':
           decisions.set(event.id, event.decision);
@@ -91,7 +92,7 @@ export function openState(directory: string) {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    return { tree, jobs, decisions, attempts, chatAttempts, grants, actions, sources, telegramReplies, telegramDeliveries };
+    return { tree, jobs, decisions, attempts, chatAttempts, treeAttempts, grants, actions, sources, telegramReplies, telegramDeliveries };
   }
 
   function append(event: Event) {

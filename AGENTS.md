@@ -27,7 +27,7 @@ To judge a choice, ask what JARVIS would do, then check with the owner. The owne
 
 Everything current is in `packages/jarvis`: TypeScript that Node runs directly. Its [README](packages/jarvis/README.md) covers setup and commands. Anything else you find about `.rf`, `packages/lang`, `packages/bot`, `packages/llm`, `packages/rufus`, or v1–v3 is old. Don't build on it or bring it back.
 
-**Working:** using any AI provider and switching if one fails; tracking how long apps and websites are in front on the Mac; watching the front app, browser activity, files, Telegram and shared location; asking a model for a decision; a tree he grows when it's quiet, measures, and checks to see if branches help the ones above (the owner can change it any time); saved decisions and corrections; four actions behind trust (open a tab in Yab or Ardia, switch to an app, show a notification); bug investigations the owner queues, which only write a proposal; and answering questions about his own code.
+**Working:** using any AI provider and switching if one fails; tracking how long apps and websites are in front on the Mac; watching the front app, browser activity, files, Telegram and shared location; asking a model for a decision; a tree he keeps growing, measures, and checks to see if branches help the ones above (the owner can change it any time); saved decisions and corrections; four actions behind trust (open a tab in Yab or Ardia, switch to an app, show a notification); bug investigations the owner queues, which only write a proposal; and answering questions about his own code.
 
 **Not there yet:**
 1. He doesn't learn from what his actions cause. He only knows whether a command ran.
@@ -36,7 +36,8 @@ Everything current is in `packages/jarvis`: TypeScript that Node runs directly. 
 4. By default, different pages on the same site can look the same to him, so a saved answer can apply to the wrong page.
 5. Trust resets for every action when any file in a fixed list changes, but not when other code it depends on changes, such as `codex-model.ts` or `command-model.ts`.
 6. When asked about himself, he picks files by keywords and can miss the right ones, or see none. He should see the code he needs, or say he can't see it.
-7. What he learns is saved answers for exact matches, so it doesn't help in new situations.
+7. He waits three minutes between background decisions, and between work on the tree. The owner didn't choose that number. He can run all the time as long as he doesn't use too many credits, but he can't tell how many he's using or whether it's worth it.
+8. What he learns is saved answers for exact matches, so it doesn't help in new situations.
 
 **Next:** get real readings from the owner's phone, apps and services without giving them more to do. Then try things to close gaps.
 

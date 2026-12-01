@@ -44,7 +44,7 @@ node packages/jarvis/src/cli.ts setup --provider codex-cli,claude-cli
 
 If one isn't working, Rufus tries the next and waits 10 minutes before going back to the first. Each provider he tries gets the same information. `claude-cli` and `command:` can't use screenshots. `fake` works offline for testing.
 
-Model requests are spaced by at least three minutes per profile and failures are retried at that cadence in the login service.
+Background decisions and work on the tree have separate turns. Each waits at least three minutes between requests, including after a failure.
 
 ## Grow your tree
 
@@ -55,7 +55,7 @@ node packages/jarvis/src/cli.ts tree
 
 Choose directions with `want`. To break one down yourself, add its ID at the end. You don't need to approve Rufus's branches. Change anything with `change <id> <want>` or `remove <id>`, or tell him on Telegram. Removing a branch also removes everything below it.
 
-When nothing has needed AI for 10 minutes, Rufus works on one branch, starting near the top. He can add branches, choose a way to measure it and remove his own branches. He can't change yours. If you've already broken a branch down, he measures it and grows the ones below. If he knows how to measure one of his own branches but can't get the number yet, he waits for a real reading before growing below it. He can have up to 100 branches. Use `grow [times]` to work on the tree now. Each time makes one AI request.
+Rufus works on one branch every three minutes, starting near the top, until nothing needs work. The tree gets its own turn, so it keeps growing while you use your computer. He can add branches, choose a way to measure it and remove his own branches. He can't change yours. If you've already broken a branch down, he measures it and grows the ones below. If he knows how to measure one of his own branches but can't get the number yet, he waits for a real reading before growing below it. He can have up to 100 branches. Use `grow [times]` to work on the tree now. Each time makes one AI request.
 
 Rufus can measure some things from:
 
