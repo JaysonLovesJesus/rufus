@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { openLog } from './log.ts';
 import { createModels, openAI, readJson, type Model } from './providers.ts';
-import { keepStart, readClaudeLimits, readCodexLimits, readyAt, type Limit } from './usage.ts';
+import { keepStart, readClaudeLimits, readCodexUsage, readyAt, resetIsDue, usable, useCodexReset, type Limit } from './usage.ts';
 
 const signal = () => AbortSignal.timeout(10_000);
 const hour = 3_600_000;
@@ -36,7 +36,26 @@ it("spreads out what's left until the reset, and slows down when the owner uses 
   expect(keepStart([limit(5)], [later], 3 * hour)[0].start?.used).toBe(5); // the owner used a reset
 });
 
-it('reads the real limits from Codex and Claude', async () => {
+it('uses as much as he wants while he has a reset, without wasting it', () => {
+  const short = (used: number): Limit => ({ name: '5 hours', used, resetsAt: 5 * hour, minutes: 300, start: { at: 0, used: 0 } });
+  const week = (used: number): Limit => ({ name: '168 hours', used, resetsAt: 168 * hour, minutes: 10_080, start: { at: 0, used: 0 } });
+  expect(readyAt([short(90), week(90)], hour)).toBeGreaterThan(hour);
+  expect(readyAt([short(90), week(90)], hour, true)).toBe(0);
+  expect(readyAt([short(100), week(90)], hour, true)).toBe(5 * hour);
+  // Once the resets are gone, he spreads out what's left from there. He doesn't have to make up for what he used.
+  const during = keepStart([week(90)], [week(50)], 2 * hour, true);
+  expect(readyAt(keepStart([week(90)], during, 3 * hour), 3 * hour)).toBeLessThanOrEqual(3 * hour);
+
+  const later = { id: 'later', expiresAt: 50 * hour }, soon = { id: 'soon', expiresAt: 4 * hour };
+  expect(usable([{ id: 'never' }, later, soon, { id: 'expired', expiresAt: hour }], hour).map(({ id }) => id)).toEqual(['soon', 'later', 'never']);
+  expect(resetIsDue(later, [short(100), week(90)], hour)).toBe(false); // the short limit resets soon anyway
+  expect(resetIsDue(later, [short(10), week(100)], hour)).toBe(true);
+  expect(resetIsDue(soon, [short(10), week(5)], hour)).toBe(true); // this is the last chance
+  expect(resetIsDue(soon, [short(0), week(0)], hour)).toBe(false); // there's nothing to reset
+  expect(resetIsDue(soon, [], hour)).toBe(false);
+});
+
+it('reads the real limits and resets, and never uses a second reset by accident', async () => {
   expect(readClaudeLimits({ unifiedWindows: { five_hour: { utilization: 0.72, resetsAt: 100 }, seven_day: { utilization: 0.34, resetsAt: 200 }, other: {} } })).toEqual([
     { name: '5 hours', used: 72, resetsAt: 100_000, minutes: 300 }, { name: '168 hours', used: 34, resetsAt: 200_000, minutes: 10_080 },
   ]);
@@ -46,11 +65,23 @@ it('reads the real limits from Codex and Claude', async () => {
     const codex = await program(directory, 'codex', `require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
       const { id, method } = JSON.parse(line);
       if (id === 1) console.log('not json\\n' + JSON.stringify({ id, result: {} }));
-      if (method === 'account/rateLimits/read') console.log(JSON.stringify({ id, result: { rateLimits: { primary: { usedPercent: 25, resetsAt: 100, windowDurationMins: 300 }, secondary: null } } }));
+      if (method === 'account/rateLimits/read') console.log(JSON.stringify({ id, result: { rateLimits: { primary: { usedPercent: 25, resetsAt: 100, windowDurationMins: 300 }, secondary: null },
+        rateLimitResetCredits: { credits: [{ id: 'one', status: 'available', resetType: 'codexRateLimits', expiresAt: 200 }, { id: 'used', status: 'redeemed', resetType: 'codexRateLimits' }] } } }));
+      if (method === 'account/rateLimitResetCredit/consume') {
+        fs.appendFileSync(${JSON.stringify(join(directory, 'used'))}, line + '\\n');
+        console.log(JSON.stringify({ id, result: { outcome: 'reset' } }));
+      }
     });`);
-    expect(await readCodexLimits(codex, signal())).toEqual([{ name: '5 hours', used: 25, resetsAt: 100_000, minutes: 300 }]);
+    expect(await readCodexUsage(codex, signal())).toEqual({
+      limits: [{ name: '5 hours', used: 25, resetsAt: 100_000, minutes: 300 }], resets: [{ id: 'one', expiresAt: 200_000 }],
+    });
+    for (const id of ['one', 'one', 'two']) expect(await useCodexReset(codex, id, signal())).toBe('reset');
+    const used = (await readFile(join(directory, 'used'), 'utf8')).trim().split('\n').map(line => JSON.parse(line).params);
+    expect(used.map(({ creditId }) => creditId)).toEqual(['one', 'one', 'two']);
+    expect(used[0].idempotencyKey).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect([used[1].idempotencyKey === used[0].idempotencyKey, used[2].idempotencyKey === used[0].idempotencyKey]).toEqual([true, false]);
     const broken = await program(directory, 'broken', 'process.exit(1)');
-    await expect(readCodexLimits(broken, signal())).rejects.toThrow("didn't share");
+    await expect(readCodexUsage(broken, signal())).rejects.toThrow("didn't answer");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -121,7 +152,7 @@ it('switches AI, tracks what each one uses and always lets the owner through', a
     const now = () => time;
     const log = openLog(directory, now);
     const limit = { name: '5 hours', used: 100, resetsAt: 5 * hour, minutes: 300 };
-    const first = { name: 'first', cost: 'shown' as const, limits: vi.fn(async () => [limit]), ask: vi.fn<Model['ask']>(async () => { throw new Error('first hit its limit.'); }) };
+    const first = { name: 'first', cost: 'shown' as const, limits: vi.fn(async () => ({ limits: [limit] })), ask: vi.fn<Model['ask']>(async () => { throw new Error('first hit its limit.'); }) };
     const second = { name: 'second', cost: 'shown' as const, ask: vi.fn<Model['ask']>(async () => ({ text: 'bad' })) };
     const paid = { name: 'paid', cost: 'hidden' as const, ask: vi.fn<Model['ask']>(async () => ({ text: 'paid', input: 1, output: 2 })) };
     const ai = openAI(directory, [first, second, paid], log, now);

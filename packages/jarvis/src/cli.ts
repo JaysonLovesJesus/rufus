@@ -138,8 +138,8 @@ async function run(directory: string, config: Config) {
   const telegram = configuredTelegram(config);
   const intake = config.intakePort === undefined ? undefined
     : await openIntake(config.intakePort, config.intakeTokenFile ? readFileSync(config.intakeTokenFile, 'utf8').trim() : '');
-  const ai = openAI(directory, createModels(config.provider, config), log);
   const trust = openTrust(directory);
+  const ai = openAI(directory, createModels(config.provider, config), log, Date.now, trust.deniedResets);
   const mind: Mind = { directory, log, ai, look, act, trust, ...(telegram ? { send: (text, signal) => telegram.sendMessage(text, signal) } : {}) };
   const inputs = openInputs({
     directory, log, signal, telegram,
@@ -212,11 +212,12 @@ async function main() {
     }
     case 'limits': {
       const config = loadConfig(directory);
-      const ai = openAI(directory, createModels(config.provider, config), openLog(directory));
+      const ai = openAI(directory, createModels(config.provider, config), openLog(directory), Date.now, trust.deniedResets);
       await ai.check(AbortSignal.timeout(20_000));
-      for (const { ai: name, limits, readyAt } of ai.limits()) {
+      for (const { ai: name, limits, resets, readyAt } of ai.limits()) {
         console.log(name);
         for (const { name: window, used, resetsAt } of limits) console.log(`  ${window}: ${Math.round(used)}% used, resets ${new Date(resetsAt).toLocaleString()}`);
+        for (const { expiresAt } of resets) console.log(`  Reset available${expiresAt ? `, expires ${new Date(expiresAt).toLocaleString()}` : ''}`);
         if (!limits.length) console.log('  Not known yet.');
         else console.log(readyAt <= Date.now() ? '  Rufus can think for himself.' : `  Rufus will wait until ${new Date(readyAt).toLocaleString()}. Your messages don't wait.`);
       }

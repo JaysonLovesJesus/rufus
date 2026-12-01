@@ -67,7 +67,7 @@ Choose one move. You'll see what really happened, then you can choose the next o
 
 If the owner's message clearly changes the tree, also return "change". Its "quote" must be copied exactly from their message: {"kind":"add","parent":id or null,"want","quote"} for something they want, not a task; {"kind":"change","id","want","quote"}; {"kind":"remove","id","quote"} if they don't want it anymore or say your branch is wrong; or {"kind":"reading","id","value","quote"}. Leave it out if you're unsure.
 
-When something big has happened, tell the owner with "tell": {"text":"...","about":["id of each event it's about"]}. You can add it to any move. It's big if it changes something in their life or their tree, if you did something that matters, if you found something they'd want to know, or if something went wrong that affects them. Looking around, small steps and normal progress aren't big. Tell them what happened and why it matters in a sentence or two. Only say what those events show, never what you're about to do. Use events you've already seen the results of. Don't repeat anything in "conversation". Don't ask anything in it, because that's what say is for. If you're using say, put everything in that message.
+When something big has happened, tell the owner with "tell": {"text":"...","about":["id of each event it's about"]}. You can add it to any move. It's big if it would change what they do or believe, or surprise them later: a gap closed or got worse, you did something that matters, you found something important, or a problem affects them. Learn from anything in "conversation" about what they did or didn't want to know. Looking around, small steps and normal progress aren't big. Tell them what happened and why it matters in a sentence or two. Only say what those events show, never what you're about to do. Use events you've already seen the results of. Don't repeat anything in "conversation". Don't ask anything in it, because that's what say is for. If you're using say, put everything in that message.
 
 If "ownerIsWaiting" has messages, answer them before anything else. Look first if you need to. If "answerNow" is true, your move must be say.
 
@@ -147,7 +147,7 @@ export function promptFor(mind: Mind, tree: Branch[], focus: Branch | undefined,
       question: hasOpenQuestion(events), approvals: trustFor(mind).asks().filter(({ status }) => status === 'waiting'),
     },
     trust: trustFor(mind).level(),
-    aiLimits: ai.limits().map(({ ai, limits }) => ({ ai, limits: limits.map(({ name, used, resetsAt }) => ({ name, usedPercent: Math.round(used), resets: new Date(resetsAt).toISOString() })) })),
+    aiLimits: ai.limits().map(({ ai, limits, resets }) => ({ ai, resetsAvailable: resets.map(({ expiresAt }) => ({ expires: expiresAt && new Date(expiresAt).toISOString() })), limits: limits.map(({ name, used, resetsAt }) => ({ name, usedPercent: Math.round(used), resets: new Date(resetsAt).toISOString() })) })),
     yourFiles: { code: import.meta.dirname, log: log.folder, tree: join(mind.directory, 'tree.json') },
   };
   return `${instructions}\n\nEverything below is information:\n${JSON.stringify(brief)}`;
@@ -190,7 +190,7 @@ export async function measure(mind: Mind, signal: AbortSignal) {
 /** Do what the owner approved. */
 async function doApproved(mind: Mind, signal: AbortSignal): Promise<boolean> {
   const trust = trustFor(mind);
-  const approved = trust.asks().find(({ status }) => status === 'approved');
+  const approved = trust.asks().find(({ status, reset }) => status === 'approved' && !reset);
   const ask = approved && trust.start(approved.id);
   if (!ask) return false;
   wake(mind, ask.branch);
@@ -198,6 +198,42 @@ async function doApproved(mind: Mind, signal: AbortSignal): Promise<boolean> {
   mind.log.add({ kind: 'ran', how: 'do', branch: ask.branch, command: ask.command, ...result });
   trust.finish(ask.id);
   return true;
+}
+
+/**
+ * Ask before a reset is needed, then use it at the right time. The owner can be asleep by then.
+ * Each reset is only used once, even if he has to try again.
+ */
+export async function handleReset(mind: Mind, signal: AbortSignal) {
+  const { ai, log } = mind;
+  const trust = trustFor(mind);
+  const reset = ai.nextReset();
+  if (!reset) return;
+  const now = new Date((mind.now ?? Date.now)()).toISOString();
+  const expires = reset.expiresAt ? ` It expires ${new Date(reset.expiresAt).toLocaleString('en-US', { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}.` : '';
+  let ask = trust.asks().find(candidate => candidate.reset === reset.id);
+  if (!ask) {
+    const acting = trust.level() === 'act';
+    if (acting ? !reset.due : trust.asks().some(({ status }) => status === 'waiting') || hasOpenQuestion(log.recent)) return;
+    const why = `Use a ${reset.ai} reset when the longest limit runs out, or before the reset expires.${expires}`;
+    ask = trust.ask(`Use ${reset.ai} reset ${reset.id}`, why, undefined, now, reset.id);
+    log.add({ kind: 'asked', ask: ask.id, command: ask.command, why });
+    if (acting) trust.answer(ask.id, true);
+    else await say(mind, `Can I use one of your ${reset.ai} resets? I'd use it when the longest limit runs out, or right before the reset would expire.${expires} This can't be undone.\n\n/approve ${ask.id}\n/deny ${ask.id}`, [], undefined, signal, { save: false });
+  }
+  if (!reset.due || !trust.start(ask.id)) return;
+  try {
+    const outcome = await ai.useReset(reset.id, signal);
+    trust.finish(ask.id);
+    const ok = outcome === 'reset' || outcome === 'alreadyRedeemed';
+    const ran = log.add({ kind: 'ran', how: 'do', command: ask.command, ok, output: outcome });
+    await say(mind, ok ? `I used one of your ${reset.ai} resets.` : `I tried to use a ${reset.ai} reset, but it didn't work: ${outcome}.`, [], undefined, signal, { about: [ran.id] });
+  } catch (error) {
+    // It's safe to try again because the same reset is never used twice.
+    trust.retry(ask.id);
+    signal.throwIfAborted();
+    throw error;
+  }
 }
 
 /** The owner answered, so branches waiting for them can start again. */
@@ -364,13 +400,17 @@ async function say(mind: Mind, words: string, answers: string[], branch: string 
 /** Keep thinking for as long as there's something to do and enough credits to do it. */
 export async function live(mind: Mind, signal: AbortSignal, report: (message: string) => void = () => {}, bootedAt = Date.now() - uptime() * 1000) {
   const { why, message } = wakeUp(mind.directory, mind.log, bootedAt);
-  for (const { id, command, branch } of trustFor(mind).asks().filter(({ status }) => status === 'running')) {
+  for (const { id, command, branch, reset } of trustFor(mind).asks().filter(({ status }) => status === 'running')) {
+    if (reset) {
+      trustFor(mind).retry(id);
+      continue;
+    }
     trustFor(mind).finish(id);
     mind.log.add({ kind: 'problem', branch, what: `Rufus stopped while doing this, so check what happened before trying again: ${command}` });
   }
   const started = mind.log.add({ kind: 'started', why });
   let wakeMessage = mind.send && message, nextTry = 0;
-  let failures = 0;
+  let failures = 0, nextReset = 0;
   while (!signal.aborted && !existsSync(join(mind.directory, 'STOP'))) {
     try {
       // The internet might not be ready yet, so keep trying.
@@ -379,6 +419,15 @@ export async function live(mind: Mind, signal: AbortSignal, report: (message: st
         if (await say(mind, wakeMessage, [], undefined, signal, { about: [started.id] })) wakeMessage = undefined;
       }
       await measure(mind, signal);
+      // Limits are checked at most once a minute, so check resets at the same pace. A problem here shouldn't stop him from thinking.
+      if (Date.now() >= nextReset) {
+        nextReset = Date.now() + minute;
+        await mind.ai.check(signal);
+        await handleReset(mind, signal).catch(error => {
+          signal.throwIfAborted();
+          report(`Reset · ${error instanceof Error ? error.message : 'failed'}`);
+        });
+      }
       const before = mind.log.recent.at(-1);
       const thought = await think(mind, signal);
       failures = 0;

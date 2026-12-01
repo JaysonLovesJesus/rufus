@@ -11,6 +11,8 @@ export interface Ask {
   command: string;
   why: string;
   status: 'waiting' | 'approved' | 'denied' | 'running' | 'done';
+  /** The AI reset this is for. It can be approved before it's needed. */
+  reset?: string;
 }
 
 interface Trust {
@@ -43,13 +45,17 @@ export function openTrust(directory: string, code = codeDigest()) {
     },
     set: (level: Trust['level']) => { store.change(trust => Object.assign(trust, { level, code })); },
     asks: () => store.read().asks,
-    ask: (command: string, why: string, branch: string | undefined, at: string): Ask => store.change(trust => {
-      const ask: Ask = { id: randomUUID().slice(0, 8), at, branch, command, why, status: 'waiting' };
-      trust.asks = [...trust.asks.filter(({ status }) => status !== 'done' && status !== 'denied'), ask];
+    ask: (command: string, why: string, branch: string | undefined, at: string, reset?: string): Ask => store.change(trust => {
+      const ask: Ask = { id: randomUUID().slice(0, 8), at, branch, command, why, status: 'waiting', ...(reset ? { reset } : {}) };
+      // Remember each answer about a reset so he doesn't ask again.
+      trust.asks = [...trust.asks.filter(({ status, reset }) => reset || (status !== 'done' && status !== 'denied')), ask];
       return ask;
     })!,
     answer: (id: string, approved: boolean) => move(id, 'waiting', approved ? 'approved' : 'denied'),
     start: (id: string) => move(id, 'approved', 'running'),
     finish: (id: string) => move(id, 'running', 'done'),
+    /** Go back to approved. Only use this if it's safe to try again. */
+    retry: (id: string) => move(id, 'running', 'approved'),
+    deniedResets: () => store.read().asks.flatMap(({ reset, status }) => reset && status === 'denied' ? [reset] : []),
   };
 }

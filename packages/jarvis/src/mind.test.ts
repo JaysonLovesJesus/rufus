@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { openIntake } from './intake.ts';
 import { openLog, type Happening } from './log.ts';
-import { answerAsk, live, measure, think, type Mind } from './mind.ts';
+import { answerAsk, handleReset, live, measure, think, type Mind } from './mind.ts';
 import { openAI, type Answer } from './providers.ts';
 import { addBranch, openTree } from './tree.ts';
 import { codeDigest, openTrust } from './trust.ts';
@@ -179,7 +179,7 @@ it("waits when credits are low, but still answers the owner after looking once a
     const now = p.mind.now();
     const limits = [{ name: '5 hours', used: 100, resetsAt: now + hour, minutes: 300 }];
     const ask = vi.fn<(prompt: string) => Promise<Answer>>();
-    const ai = openAI(p.mind.directory, [{ name: 'limited', cost: 'shown', limits: async () => limits, ask }], p.log, p.mind.now);
+    const ai = openAI(p.mind.directory, [{ name: 'limited', cost: 'shown', limits: async () => ({ limits }), ask }], p.log, p.mind.now);
     const mind = { ...p.mind, ai };
     const choose = (move: object) => ask.mockResolvedValueOnce({ text: JSON.stringify({ branch: null, why: 'x', move }) });
     expect(await think(mind, never)).toBe(false);
@@ -227,6 +227,64 @@ it('skips an out-of-date update, rejects moves that are not valid, and stops whe
     await p.next({ move: { kind: 'look', command: 'ls' } });
     expect(p.brief()).toMatchObject({ onScreen: { app: 'Notes' } });
     expect(p.brief().focus).toBeUndefined();
+  } finally {
+    await p.cleanup();
+  }
+});
+
+it('asks about a reset early, only uses it when it is needed, and never counts on one the owner said no to', async () => {
+  const p = await profile();
+  try {
+    const start = p.mind.now();
+    const limits = [{ name: '168 hours', used: 50, resetsAt: start + 168 * hour, minutes: 10_080 }];
+    let resets = [{ id: 'one', expiresAt: start + 200 * hour }, { id: 'two', expiresAt: start + 300 * hour }];
+    const useReset = vi.fn(async (_id: string) => 'reset');
+    const ai = openAI(p.mind.directory, [{ name: 'chat', cost: 'shown', limits: async () => ({ limits, resets }), useReset, ask: p.ask }], p.log, p.mind.now, p.mind.trust.deniedResets);
+    const mind = { ...p.mind, ai };
+    const check = async () => {
+      p.forward(60_000);
+      await ai.check(never);
+      await handleReset(mind, never);
+    };
+    await check();
+    await check();
+    expect(p.mind.send).toHaveBeenCalledTimes(1); // he only asks once
+    expect(p.mind.send.mock.calls[0][0]).toMatch(/can't be undone[\s\S]*\/approve/);
+    const [ask] = p.mind.trust.asks();
+    limits[0].used = 100;
+    await check();
+    expect(useReset).not.toHaveBeenCalled(); // it isn't approved yet
+    limits[0].used = 50;
+    answerAsk(mind, ask.id, true);
+    await check();
+    p.answers.push({ branch: p.spanish, move: { kind: 'look', command: 'ls' } });
+    await think(mind, never);
+    expect(useReset).not.toHaveBeenCalled(); // it's approved, but he doesn't need it yet
+    expect(p.mind.act).not.toHaveBeenCalled();
+
+    // If something goes wrong, he tries the same one again.
+    limits[0].used = 100;
+    useReset.mockRejectedValueOnce(new Error('Offline'));
+    await expect(check()).rejects.toThrow('Offline');
+    await check();
+    expect(useReset.mock.calls.map(([id]) => id)).toEqual(['one', 'one']);
+    expect(p.mind.send.mock.calls.at(-1)![0]).toBe('I used one of your chat resets.');
+
+    // The next one needs its own approval. If the owner says no, he doesn't ask again or count on it.
+    resets = resets.slice(1);
+    limits[0].used = 60;
+    await check();
+    expect(ai.readyAt()).toBe(0);
+    answerAsk(mind, p.mind.trust.asks().find(({ status }) => status === 'waiting')!.id, false);
+    const sent = p.mind.send.mock.calls.length;
+    p.mind.trust.ask('something else', 'x', undefined, '');
+    await check();
+    expect(ai.nextReset()).toBeUndefined();
+    limits[0].used = 100;
+    await check();
+    expect(ai.readyAt()).toBe(limits[0].resetsAt);
+    expect(p.mind.send).toHaveBeenCalledTimes(sent);
+    expect(useReset).toHaveBeenCalledTimes(2);
   } finally {
     await p.cleanup();
   }

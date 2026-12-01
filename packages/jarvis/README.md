@@ -48,7 +48,7 @@ Looking blocks files that usually hold passwords, keys or logins, like `.env` fi
 
 Trust starts at `ask`. Rufus messages you with the whole command and why he wants to run it, and you reply with `/approve <id>` or `/deny <id>`. You can also use `asks`, `approve` and `deny` here. Use `trust act` to let him do things without asking, or `trust ask` to change it back. If any of his code changes, he goes back to asking. If he stops in the middle of something, he checks what happened before trying it again.
 
-He tells you when something big happens, but not every small step. He decides what's big. His code checks that each update is about something that really happened and that he hasn't already told you about it, but it can't check every word.
+He tells you when something would change what you do or believe, or surprise you later, but not every small step. He decides what's that big. His code checks that each update is about something that really happened and that he hasn't already told you about it, but it can't check every word.
 
 When he wakes up, he tells you why: he was updated, your Mac restarted or he stopped unexpectedly. If he was updated, he lists what changed using his Git history. You can add a reason with `start "why"`. This doesn't use AI. If he keeps stopping before he can think, he only tells you once.
 
@@ -82,6 +82,8 @@ node packages/jarvis/src/cli.ts setup --provider codex-cli,claude-cli
 | `codex`, `claude` or `gemini` | That company's API, with `JARVIS_<PROVIDER>_API_KEY` and an optional `JARVIS_<PROVIDER>_MODEL`. Background runs need these in their environment. |
 
 Rufus can think 24/7, but he spreads out your subscription's limits so they last until they reset. He checks how much is really left. If you use more, he slows down. Claude only shows this with an answer, so it can be out of date until he uses Claude again. See his pace with `limits`.
+
+If you have ChatGPT resets, he uses ChatGPT as much as he wants and only waits if a limit runs out. Once they're gone, he spreads out what's left from then on. A reset can't be undone, so trust decides whether he can use it. He asks ahead of time, then uses it only if the longest limit runs out, or if the reset would expire before the shortest limit resets. If he has to try again, he won't use a second one by accident. If you say no, he doesn't count on that reset.
 
 Your messages don't wait for his pace. If he does need to wait, he can look once before answering. He only uses an API to answer you, because he can't see what it costs. He treats `command:` as free.
 

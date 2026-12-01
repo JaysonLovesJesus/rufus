@@ -4,7 +4,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Log } from './log.ts';
 import { openStore } from './store.ts';
-import { keepStart, readClaudeLimits, readCodexLimits, readyAt, type Limit } from './usage.ts';
+import { keepStart, readClaudeLimits, readCodexUsage, readyAt, resetIsDue, usable, useCodexReset, type Limit, type Reset, type Usage } from './usage.ts';
 
 export interface Answer {
   text: string;
@@ -18,7 +18,9 @@ export interface Model {
   name: string;
   ask(prompt: string, signal: AbortSignal): Promise<Answer>;
   /** Check the limits without using AI. */
-  limits?(signal: AbortSignal): Promise<Limit[]>;
+  limits?(signal: AbortSignal): Promise<Usage>;
+  /** Use one reset and return what happened. */
+  useReset?(id: string, signal: AbortSignal): Promise<string>;
   /**
    * 'shown' means Rufus can see the limits. 'none' means there aren't any, like AI running on this Mac.
    * 'hidden' means he can't see them, so he only uses it to answer the owner.
@@ -56,7 +58,8 @@ const lines = (text: string) => text.split('\n').filter(Boolean).map(line => JSO
 function codex(file: string): Model {
   return {
     name: 'codex-cli', cost: 'shown',
-    limits: signal => readCodexLimits(file, signal),
+    limits: signal => readCodexUsage(file, signal),
+    useReset: (id, signal) => useCodexReset(file, id, signal),
     async ask(prompt, signal) {
       const output = await ask('Codex', file, async directory => {
         // Replace Codex's coding instructions and leave out its skills and other instructions. It still adds a list of tools.
@@ -174,12 +177,18 @@ export function readJson(text: string): unknown {
 }
 
 /** Use the first AI that works and keep track of how much is used. */
-export function openAI(directory: string, models: Model[], log: Log, now: () => number = Date.now) {
+export function openAI(directory: string, models: Model[], log: Log, now: () => number = Date.now,
+  /** Resets the owner said not to use. */ denied: () => string[] = () => []) {
   const store = openStore<Record<string, Limit[]>>(directory, 'limits', () => ({}));
   const saved = store.read();
   const limits = new Map(models.map(model => [model, saved[model.name] ?? []]));
+  const resets = new Map<Model, Reset[]>();
+  const resetsFor = (model: Model) => {
+    const no = denied();
+    return model.useReset ? usable(resets.get(model) ?? [], now()).filter(({ id }) => !no.includes(id)) : [];
+  };
   function save(model: Model, latest: Limit[]) {
-    const kept = keepStart(latest, limits.get(model) ?? [], now());
+    const kept = keepStart(latest, limits.get(model) ?? [], now(), resetsFor(model).length > 0);
     limits.set(model, kept);
     store.change(all => Object.assign(all, { [model.name]: kept }));
   }
@@ -192,7 +201,10 @@ export function openAI(directory: string, models: Model[], log: Log, now: () => 
     checked = now();
     await Promise.all(models.map(async model => {
       try {
-        if (model.limits) save(model, await model.limits(signal));
+        if (!model.limits) return;
+        const usage = await model.limits(signal);
+        resets.set(model, usage.resets ?? []);
+        save(model, usage.limits);
       } catch {
         signal.throwIfAborted();
         // Use the last limits he saw. If he hasn't seen any, this AI can only answer the owner.
@@ -208,14 +220,30 @@ export function openAI(directory: string, models: Model[], log: Log, now: () => 
     const known = limits.get(model);
     // Claude only shows its limits with an answer, so he has to use it once to see them.
     if (!known?.length) return model.limits ? Infinity : failed;
-    return Math.max(failed, readyAt(known, now()));
+    return Math.max(failed, readyAt(known, now(), resetsFor(model).length > 0));
   }
 
   return {
     check,
     /** The earliest time he can think without the owner asking for something. */
     readyAt: () => Math.min(...models.map(when)),
-    limits: () => models.map(model => ({ ai: model.name, limits: limits.get(model) ?? [], readyAt: when(model) })),
+    limits: () => models.map(model => ({ ai: model.name, limits: limits.get(model) ?? [], resets: resetsFor(model), readyAt: when(model) })),
+    /** The next reset to use, and whether it's time to use it. */
+    nextReset() {
+      for (const model of models) {
+        const [reset] = resetsFor(model);
+        if (reset) return { ai: model.name, ...reset, due: resetIsDue(reset, limits.get(model) ?? [], now()) };
+      }
+    },
+    /** This can't be undone, so only call it if trust allows it. */
+    async useReset(id: string, signal: AbortSignal): Promise<string> {
+      const model = models.find(model => resetsFor(model).some(reset => reset.id === id));
+      if (!model?.useReset) throw new Error("That reset isn't available anymore.");
+      const outcome = await model.useReset(id, signal);
+      checked = -Infinity;
+      failures.delete(model);
+      return outcome;
+    },
     /** Read checks the answer. If it doesn't work, try the next AI. */
     async ask<T>(prompt: string, forOwner: boolean, signal: AbortSignal, read: (text: string) => T): Promise<{ value: T; provider: string }> {
       const failing = (model: Model) => (failures.get(model)?.until ?? 0) > now();
