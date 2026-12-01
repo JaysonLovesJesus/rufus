@@ -1,6 +1,6 @@
 # Set up and run Rufus
 
-[See how the tree works](../../README.md). This page explains how to set up Rufus and what he can do.
+[See how the tree works](README.md). This page explains how to set up Rufus and what he can do.
 
 ```
 everything that happens           saved without AI
@@ -19,10 +19,10 @@ what really happened goes back to the top
 You need macOS and Node 22.18 or later. To use your ChatGPT subscription, install Codex and sign in with `codex login`. From the main folder, run:
 
 ```sh
-node packages/jarvis/src/cli.ts setup --codex-bin "$(command -v codex)" --browser yab --files "$HOME/Documents"
-node packages/jarvis/src/cli.ts doctor
-node packages/jarvis/src/cli.ts want "Learn Spanish so I can talk with my neighbor"
-node packages/jarvis/src/cli.ts start
+node src/cli.ts setup --codex-bin "$(command -v codex)" --browser yab --files "$HOME/Documents"
+node src/cli.ts doctor
+node src/cli.ts want "Learn Spanish so I can talk with my neighbor"
+node src/cli.ts start
 ```
 
 `start` runs a copy of Rufus in the background and opens it when you log in. After changing his code or settings, use `stop`, then `start`. Run `--help` to see every command. His files are in `~/Library/Application Support/Rufus/v4`, or wherever you choose with `--state`.
@@ -96,7 +96,7 @@ Each time he thinks, the AI he's using gets an outline of the tree, the details 
 List the AI you want in order. If one isn't working or needs to wait, Rufus tries the next. An AI has 3 minutes to answer you, or 10 when he's thinking for himself, because writing code can take longer:
 
 ```sh
-node packages/jarvis/src/cli.ts setup --provider codex-cli,claude-cli
+node src/cli.ts setup --provider codex-cli,claude-cli
 ```
 
 | Provider | What it uses |

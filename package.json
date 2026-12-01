@@ -9,10 +9,10 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "rufus": "node packages/jarvis/src/cli.ts",
-    "typecheck": "tsc -p packages/jarvis/tsconfig.json",
-    "test": "vitest run packages/jarvis",
-    "check": "tsc -p packages/jarvis/tsconfig.json && vitest run packages/jarvis"
+    "rufus": "node src/cli.ts",
+    "typecheck": "tsc",
+    "test": "vitest run src",
+    "check": "tsc && vitest run src"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

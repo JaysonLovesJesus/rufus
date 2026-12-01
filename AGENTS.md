@@ -26,7 +26,7 @@ To judge a choice, ask what JARVIS would do, then check with the owner. The owne
 
 ## What's real today
 
-Everything current is in `packages/jarvis`: TypeScript that Node runs directly. Its [README](packages/jarvis/README.md) covers setup and commands. Anything else you find about `.rf`, `packages/lang`, `packages/bot`, `packages/llm`, `packages/rufus`, or v1–v3 is old. Don't build on it or bring it back.
+Rufus is one app, not a monorepo. His code is in `src`: TypeScript that Node runs directly. The phone page is in `mobile`, and [SETUP.md](SETUP.md) covers setup and commands. Anything else you find about `.rf`, `packages/jarvis`, `packages/lang`, `packages/bot`, `packages/llm`, `packages/rufus`, or v1–v3 is old. Don't build on it or bring it back.
 
 **Working:** one mind, in `mind.ts`. Everything that happens goes into one log without using AI: the screen, browser, files, messages, AI use, and what he thinks and does. First, his own code thinks about the branch he's working on. Then he uses the tree to choose one thing to do next: look, learn, check his code, do something, talk, update the tree or come back later. The result goes back into the log. If the owner is waiting, he answers them without waiting for his code. He can look at almost anything on the Mac except secrets, and macOS stops those commands from changing anything. Trust decides whether he asks before doing anything else. **His code is his only memory** (`code.ts`). There aren't any notes. He writes it in his own Git repo, `mind/`, where he keeps the rest of his files. He can only change it through `learn`, and it's only saved if its tests pass and it runs. After that, he doesn't get what he looked at or thought about that branch before. Then `check` tries to fool it by changing a copy of what it reads. He can't measure a branch or break it down until his code answers it and holds up, and he checks it again if the code changes. Anything he can control, including Git, has to run in the lockdown. He tells the owner when something big happens, and why he woke up after a restart. He answers the owner first, can use any AI, and spreads out real subscription limits instead of using a timer. While the owner has a ChatGPT reset, he uses as much ChatGPT as he wants. Trust decides whether he can use the reset itself.
 
@@ -87,9 +87,9 @@ level: enforce
 require: pnpm check
 after: **/*.ts, **/*.tsx, **/*.js, **/*.jsx, **/*.mjs, **/*.cjs
 say: Run `pnpm check` after your last change, and fix anything that fails.
-ok: edit packages/jarvis/src/mind.ts -> run pnpm check -> stop
-bad: edit packages/jarvis/src/mind.ts -> stop
-bad: run pnpm check -> edit packages/jarvis/src/mind.ts -> stop
+ok: edit src/mind.ts -> run pnpm check -> stop
+bad: edit src/mind.ts -> stop
+bad: run pnpm check -> edit src/mind.ts -> stop
 ```
 
 ### Push when the quality checks pass

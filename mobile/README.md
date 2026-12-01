@@ -8,7 +8,7 @@ Jarvis Location is an installable web app for Android Chrome. It asks for a fres
 
    ```sh
    export JARVIS_INTAKE_TOKEN="$(openssl rand -hex 32)"
-   node packages/jarvis/src/cli.ts run --continuous --intake-port 8874
+   node src/cli.ts run --continuous --intake-port 8874
    ```
 
    To keep the endpoint in the login service, create a private token file and set `setup --intake-port 8874 --intake-token-file <path>`. Restart the login service so it loads that profile. This setup keeps the desktop sense enabled.
@@ -16,7 +16,7 @@ Jarvis Location is an installable web app for Android Chrome. It asks for a fres
 2. With [Caddy](https://caddyserver.com/docs/install) installed, use a second terminal on the same host. Substitute the host's actual private LAN IPv4 address. If the host firewall filters inbound connections, allow TCP port 8443 from the private network. Keep the router's port forwarding disabled for this service.
 
    ```sh
-   cd packages/jarvis/mobile
+   cd mobile
    JARVIS_MOBILE_HOST=192.168.1.42 caddy run --config Caddyfile --adapter caddyfile
    ```
 

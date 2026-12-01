@@ -42,8 +42,8 @@ You might also change your mind. When you do, the tree changes too. Rufus can lo
 
 ## Try it
 
-- **[Set up and run Rufus](packages/jarvis/README.md)** (macOS, Node 22.18 or later)
-- **[Phone location web app](packages/jarvis/mobile/README.md)**
+- **[Set up and run Rufus](SETUP.md)** (macOS, Node 22.18 or later)
+- **[Phone location web app](mobile/README.md)**
 
 To check the code, run `pnpm install`, then `pnpm check`.
 
