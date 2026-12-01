@@ -1,56 +1,55 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { openStore } from './store.ts';
 
-export type TrustLevel = 'suggest' | 'ask' | 'act';
-
-export interface TrustGrant {
-  readonly level: 'ask' | 'act';
-  readonly behaviorDigest: string;
+/** Something Rufus wants to do and needs approval for. */
+export interface Ask {
+  id: string;
+  at: string;
+  branch?: string;
+  command: string;
+  why: string;
+  status: 'waiting' | 'approved' | 'denied' | 'running' | 'done';
 }
 
-export type TrustGrants = ReadonlyMap<string, TrustGrant>;
-
-/** Include every source file that affects the capability, keyed by stable relative path. */
-export function digestBehaviorCode(files: Readonly<Record<string, string>>): string {
-  const paths = Object.keys(files).sort();
-  if (paths.length === 0) {
-    throw new RangeError('Behavior digest requires at least one source file');
-  }
-  return createHash('sha256')
-    .update(JSON.stringify(paths.map((path) => [path, files[path]])))
-    .digest('hex');
+interface Trust {
+  level: 'ask' | 'act';
+  /** Rufus loses trust if any of his code changes. */
+  code?: string;
+  asks: Ask[];
 }
 
-/** Return a new grant table. Setting suggest revokes any elevated trust. */
-export function setTrust(
-  grants: TrustGrants,
-  capability: string,
-  level: TrustLevel,
-  behaviorDigest: string,
-): TrustGrants {
-  const next = new Map(grants);
-  if (level === 'suggest') {
-    next.delete(capability);
-  } else {
-    if (!/^[a-f0-9]{64}$/.test(behaviorDigest)) {
-      throw new TypeError('Elevated trust requires a SHA-256 behavior digest');
-    }
-    next.set(capability, Object.freeze({ level, behaviorDigest }));
+/** A fingerprint of all of Rufus's code. */
+export function codeDigest(folder = import.meta.dirname): string {
+  const hash = createHash('sha256');
+  for (const name of readdirSync(folder).filter(name => /\.(ts|js|mjs)$/.test(name) && !name.endsWith('.test.ts')).sort()) {
+    hash.update(JSON.stringify([name, readFileSync(join(folder, name), 'utf8')]));
   }
-  return next;
+  return hash.digest('hex');
 }
 
-export function resolveTrust(
-  grants: TrustGrants,
-  capability: string,
-  currentBehaviorDigest: string,
-): TrustLevel {
-  const grant = grants.get(capability);
-  if (
-    grant?.behaviorDigest === currentBehaviorDigest &&
-    /^[a-f0-9]{64}$/.test(currentBehaviorDigest) &&
-    (grant.level === 'ask' || grant.level === 'act')
-  ) {
-    return grant.level;
-  }
-  return 'suggest';
+/** Looking never needs approval. Trust decides whether Rufus asks before doing anything else. */
+export function openTrust(directory: string, code = codeDigest()) {
+  const store = openStore<Trust>(directory, 'trust', () => ({ level: 'ask', asks: [] }));
+  const move = (id: string, from: Ask['status'], to: Ask['status']) => store.change(({ asks }) => {
+    const ask = asks.find(candidate => candidate.id === id && candidate.status === from);
+    return ask && { ...Object.assign(ask, { status: to }) };
+  });
+  return {
+    level: (): Trust['level'] => {
+      const trust = store.read();
+      return trust.level === 'act' && trust.code === code ? 'act' : 'ask';
+    },
+    set: (level: Trust['level']) => { store.change(trust => Object.assign(trust, { level, code })); },
+    asks: () => store.read().asks,
+    ask: (command: string, why: string, branch: string | undefined, at: string): Ask => store.change(trust => {
+      const ask: Ask = { id: randomUUID().slice(0, 8), at, branch, command, why, status: 'waiting' };
+      trust.asks = [...trust.asks.filter(({ status }) => status !== 'done' && status !== 'denied'), ask];
+      return ask;
+    })!,
+    answer: (id: string, approved: boolean) => move(id, 'waiting', approved ? 'approved' : 'denied'),
+    start: (id: string) => move(id, 'approved', 'running'),
+    finish: (id: string) => move(id, 'running', 'done'),
+  };
 }

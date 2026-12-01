@@ -2,7 +2,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import { once } from 'node:events';
 import { parseObservation } from './macos.ts';
-import type { Observation } from './mind.ts';
+import type { Observation } from './observation.ts';
 
 async function readBody(request: IncomingMessage) {
   const chunks: Buffer[] = [];

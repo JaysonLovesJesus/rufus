@@ -4,7 +4,7 @@ import { constants, type BigIntStats } from 'node:fs';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { extname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import type { Observation } from './mind.ts';
+import type { Observation } from './observation.ts';
 
 export interface SourcesConfig {
   /** The token is used only for read requests to Beeper Desktop on loopback. */

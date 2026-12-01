@@ -1,4 +1,4 @@
-import type { Observation } from './mind.ts';
+import type { Observation } from './observation.ts';
 
 export interface TelegramConfig {
   token: string;

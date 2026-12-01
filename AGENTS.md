@@ -27,23 +27,24 @@ To judge a choice, ask what JARVIS would do, then check with the owner. The owne
 
 Everything current is in `packages/jarvis`: TypeScript that Node runs directly. Its [README](packages/jarvis/README.md) covers setup and commands. Anything else you find about `.rf`, `packages/lang`, `packages/bot`, `packages/llm`, `packages/rufus`, or v1–v3 is old. Don't build on it or bring it back.
 
-**Working:** using any AI provider and switching if one fails; tracking how long apps and websites are in front on the Mac; watching the front app, browser activity, files, Telegram and shared location; asking a model for a decision; a tree he keeps growing, measures, and checks to see if branches help the ones above (the owner can change it any time); saved decisions and corrections; four actions behind trust (open a tab in Yab or Ardia, switch to an app, show a notification); bug investigations the owner queues, which only write a proposal; and answering questions about his own code.
+**Working:** one mind, in `mind.ts`. Everything that happens goes into one log without using AI: the screen, browser, files, messages, AI use, and what he thinks and does. He uses the tree to choose one thing to do next: look, do something, talk, update the tree or come back later. The result goes back into the log. He can look at almost anything on the Mac except secrets, and macOS stops those commands from changing anything. Trust decides whether he asks before doing anything else. He has to find something real before he measures a branch or breaks it down. He answers the owner first, can use any AI, and spreads out real subscription limits instead of using a timer.
 
 **Not there yet:**
-1. He doesn't learn from what his actions cause. He only knows whether a command ran.
-2. He grows and measures the tree, but he doesn't try things to close gaps yet. He also doesn't get the access he needs or ask for missing readings.
-3. He can only measure time in front on the Mac (not the phone) and what's in the moments he saved, which are only samples. He can't get numbers from other apps or services himself, so the owner has to give him those.
-4. By default, different pages on the same site can look the same to him, so a saved answer can apply to the wrong page.
-5. Trust resets for every action when any file in a fixed list changes, but not when other code it depends on changes, such as `codex-model.ts` or `command-model.ts`.
-6. When asked about himself, he picks files by keywords and can miss the right ones, or see none. He should see the code he needs, or say he can't see it.
-7. He waits three minutes between background decisions, and between work on the tree. The owner didn't choose that number. He can run all the time as long as he doesn't use too many credits, but he can't tell how many he's using or whether it's worth it.
-8. What he learns is saved answers for exact matches, so it doesn't help in new situations.
+1. He can try things and measure what happens, but that hasn't been shown to close a real gap yet.
+2. He can't see how the phone is used, only the location the owner shares.
+3. There's only one trust level for everything he does. He doesn't earn it yet, so the owner has to choose it.
+4. Code checks that what he found came from something that happened, but not that he understood it correctly. He could still choose a measurement that doesn't show what matters.
+5. Only one question or approval request can wait for the owner at a time. The owner didn't choose this. He doesn't know when he's being ignored or when to push harder.
+6. Web addresses leave out anything after `?` or `#`, so some pages can look the same.
+7. He can't see what an API costs, so he only uses one to answer the owner.
+8. He can read his code but not change it without trust. He doesn't check for his own defects unless it helps the tree.
 
-**Next:** get real readings from the owner's phone, apps and services without giving them more to do. Then try things to close gaps.
+**Next:** watch what he does with the owner's real tree, then fix what stops him from closing gaps.
 
 ## How to work with the owner
 
-- **Ask before adding** a feature, keyword, setting, target, safeguard or anything else they haven't agreed to. Explain it in plain words first.
+- **Ask before adding** a feature, keyword, setting, target, safeguard or anything else they haven't agreed to. Explain it in plain words first. Never make up limits or numbers.
+- **It's Rufus's computer.** He sees everything by default, and a problem is something to get past. Rebuilding is usually better than adding to something old.
 - **Stay on the one thing being discussed.** Don't pile on ideas, and don't turn the vision into a small feature.
 - **Don't defend old work.** If something isn't needed, say so.
 - **For changes to his mind, show a small draft** with a real example you've run. Get a yes before it goes into Rufus.

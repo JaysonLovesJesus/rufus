@@ -1,12 +1,18 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import type { Observation } from './mind.ts';
-import type { Look } from './time.ts';
+import type { Observation } from './observation.ts';
 
 const run = promisify(execFile);
+
+/** What's in front on the Mac. */
+export interface Screen {
+  app: string;
+  title: string;
+  url?: string;
+  /** The screen is locked or off. */
+  away: boolean;
+}
 
 export function parseObservation(value: unknown): Observation {
   const record = value as Partial<Observation> | null;
@@ -24,39 +30,13 @@ export function parseObservation(value: unknown): Observation {
   return { app: record.app.slice(0, 200), title: record.title.slice(0, 500), url };
 }
 
-async function lookAtMac(signal: AbortSignal): Promise<unknown> {
-  if (process.platform !== 'darwin') throw new Error('Live observation requires macOS. Use replay elsewhere.');
-  const { stdout } = await run('/usr/bin/osascript', ['-l', 'JavaScript', join(import.meta.dirname, 'look.js')], {
-    signal, timeout: 5000,
-  });
-  return JSON.parse(stdout);
+/** If it isn't clear whether the screen is on, don't count it. */
+export function parseScreen(value: unknown): Screen {
+  const { app, title, url } = parseObservation(value);
+  return { app, title, ...(url ? { url } : {}), away: (value as { away?: unknown }).away !== false };
 }
 
-export async function observeMac(signal: AbortSignal): Promise<Observation> {
-  return parseObservation(await lookAtMac(signal));
-}
-
-/** Keep only what's needed to track time. */
-export function parseLook(value: unknown): Look {
-  const { app, url } = parseObservation(value);
-  const site = url && new URL(url).hostname.replace(/^www\./, '');
-  return { app, ...(site ? { site } : {}), away: (value as { away?: unknown }).away !== false };
-}
-
-export async function lookForTime(signal: AbortSignal): Promise<Look> {
-  return parseLook(await lookAtMac(signal));
-}
-
-export async function captureMac(signal: AbortSignal): Promise<NonNullable<Observation['screenshot']>> {
-  const directory = await mkdtemp(join(tmpdir(), 'rufus-capture-'));
-  const image = join(directory, 'screen.jpg');
-  try {
-    await run('/usr/sbin/screencapture', ['-x', '-m', '-t', 'jpg', image], { signal, timeout: 10_000 });
-    await run('/usr/bin/sips', ['-Z', '1440', image], { signal, timeout: 10_000 });
-    const data = await readFile(image, { signal });
-    if (!data.length || data.length > 4_000_000) throw new Error('Screenshot is empty or too large.');
-    return { mediaType: 'image/jpeg', base64: data.toString('base64') };
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+export async function lookAtScreen(signal: AbortSignal): Promise<Screen> {
+  const { stdout } = await run('/usr/bin/osascript', ['-l', 'JavaScript', join(import.meta.dirname, 'look.js')], { signal, timeout: 5000 });
+  return parseScreen(JSON.parse(stdout));
 }

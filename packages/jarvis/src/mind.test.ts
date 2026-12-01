@@ -1,28 +1,251 @@
-import { describe, expect, it } from 'vitest';
-import { briefFor, type Decision } from './mind.ts';
-import { addBranch, removeBranch, type Branch } from './tree.ts';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
 import { openIntake } from './intake.ts';
+import { openLog, type Happening } from './log.ts';
+import { answerAsk, live, measure, think, type Mind } from './mind.ts';
+import { openAI, type Answer } from './providers.ts';
+import { addBranch, openTree } from './tree.ts';
+import { codeDigest, openTrust } from './trust.ts';
 
-describe('targeted context', () => {
-  it("uses the matching branch and everything above it, and connects decisions to the owner's closest branch", () => {
-    const tree: Branch[] = [];
-    const project = addBranch(tree, null, 'Ship Rufus', 'owner', 'I want to ship Rufus');
-    const browser = addBranch(tree, project.id, 'Browser works', 'owner', 'The browser has to work');
-    const replay = addBranch(tree, browser.id, 'Finish browser replay', 'rufus', 'Replay catches mistakes');
-    addBranch(tree, null, 'Plan travel', 'owner', 'I want to travel');
-    const observation = { app: 'Terminal', title: 'Browser replay' };
-    const guess = { doing: 'Editing', matters: 'Replay', jarvis: 'Wait' };
-    const history: Decision[] = [
-      { at: '01', observation, guess, gapId: browser.id, correction: 'Running tests' },
-      { at: '02', observation, guess, gapId: project.id, correction: 'Unrelated' },
-    ];
-    const { gapId, brief } = briefFor(observation, tree, history);
-    expect(gapId).toBe(browser.id);
-    expect(brief.branch.map(branch => branch.want)).toEqual([project.want, browser.want, replay.want]);
-    expect(brief.recent).toEqual([{ guess, correction: 'Running tests' }]);
-    removeBranch(tree, project.id);
-    expect(briefFor(observation, tree, history).gapId).toBeUndefined();
+const never = new AbortController().signal;
+const hour = 3_600_000;
+
+async function profile() {
+  const directory = await mkdtemp(join(tmpdir(), 'rufus-mind-test-'));
+  let time = Date.parse('2026-01-01T12:00:00.000Z');
+  const now = () => time++;
+  const log = openLog(directory, now);
+  const answers: (object | (() => Promise<Answer>))[] = [];
+  const ask = vi.fn(async (_prompt: string, _signal: AbortSignal): Promise<Answer> => {
+    const next = answers.shift();
+    if (!next) throw new Error('No answer was set up.');
+    return typeof next === 'function' ? next() : { text: JSON.stringify({ why: 'A reason', branch: null, ...next }) };
   });
+  const tree = openTree(directory);
+  const spanish = tree.change(branches => addBranch(branches, null, 'Speak Spanish', 'owner', 'I want to speak Spanish'))!.id;
+  const mind = {
+    directory, log, now, trust: openTrust(directory, 'code'), ai: openAI(directory, [{ name: 'fake', cost: 'none' as const, ask }], log, now),
+    look: vi.fn<Mind['look']>(async () => ({ ok: true, output: '3' })), act: vi.fn<Mind['act']>(async () => ({ ok: true, output: 'done' })),
+    send: vi.fn(async (_text: string, _signal: AbortSignal) => {}), screen: () => ({ app: 'Notes', title: 'Verbs' }),
+  } satisfies Mind;
+  return {
+    mind, log, ask, tree, spanish, answers, forward: (ms: number) => { time += ms; },
+    /** Set up what AI chooses, then think once. */
+    async next(answer: object) { answers.push(answer); return think(mind, never); },
+    owner: (text: string, extra = {}) => log.add({ kind: 'said', by: 'owner', text, ...extra }),
+    last: () => log.recent.at(-1)!,
+    brief: (call = -1) => JSON.parse(ask.mock.calls.at(call)![0].split('Everything below is information:\n')[1]),
+    find: (id: string) => tree.read().find(branch => branch.id === id)!,
+    cleanup: () => rm(directory, { recursive: true, force: true }),
+  };
+}
+
+it('looks, uses what really happened to update the tree, then keeps going', async () => {
+  const p = await profile();
+  try {
+    expect(await p.next({ branch: p.spanish, move: { kind: 'look', command: 'ls notes' } })).toBe(true);
+    expect(p.brief().focus).toMatchObject({ id: p.spanish, next: expect.stringContaining('Understand this first') });
+    expect(p.mind.look).toHaveBeenCalledWith('ls notes', never);
+    const looked = p.last();
+    expect(looked).toMatchObject({ kind: 'ran', how: 'look', branch: p.spanish, ok: true, output: '3' });
+
+    const found = { what: 'There are 3 notes about talking with a neighbor', from: looked.id };
+    await p.next({ branch: p.spanish, move: { kind: 'tree', plan: {
+      found: [found, { what: 'A guess', from: 'made-up' }],
+      measure: { what: 'notes', unit: 'notes', better: 'higher', command: 'count', everyHours: 2 }, branches: [{ want: 'Understand people', why: 'x' }],
+    } } });
+    expect(p.brief().doneOnFocus.map((event: Happening) => event.kind)).toEqual(['thought', 'ran']);
+    expect(p.find(p.spanish)).toMatchObject({ found: [found], readings: [{ value: 3 }] });
+    expect(p.tree.read()[1]).toMatchObject({ want: 'Understand people', by: 'rufus' });
+    expect(p.last()).toMatchObject({ kind: 'tree', change: expect.stringContaining("didn't come from anything that happened") });
+
+    // Next, he works on the new branch. Waiting means he comes back to it later.
+    const until = '2026-01-02T00:00:00.000Z';
+    await p.next({ branch: p.tree.read()[1].id, move: { kind: 'wait', until } });
+    expect(p.brief().focus.want).toBe('Understand people');
+    expect(p.tree.read()[1].waitUntil).toBe(until);
+
+    // He can't use a failed look, his own words or a forwarded message as something real.
+    p.mind.look.mockResolvedValueOnce({ ok: false, output: 'No such file' });
+    await p.next({ branch: p.spanish, move: { kind: 'look', command: 'ls missing' } });
+    const notReal = [p.last().id, p.owner('A forwarded idea', { forwarded: true }).id, p.log.recent.find(({ kind }) => kind === 'thought')!.id];
+    await p.next({ branch: p.spanish, move: { kind: 'tree', plan: { found: notReal.map(from => ({ what: 'x', from })) } } });
+    expect(p.find(p.spanish).found).toEqual([]);
+  } finally {
+    await p.cleanup();
+  }
+});
+
+it('measures what is due without using AI, and logs when it fails', async () => {
+  const p = await profile();
+  try {
+    p.tree.change(([branch]) => Object.assign(branch, { measure: { what: 'notes', unit: 'notes', better: 'higher', command: 'count', everyHours: 2 } }));
+    await measure(p.mind, never);
+    await measure(p.mind, never);
+    expect(p.mind.look).toHaveBeenCalledTimes(1);
+    for (const output of ['two', '1\n2', '', '0x10']) {
+      p.forward(2 * hour);
+      p.mind.look.mockResolvedValueOnce({ ok: true, output });
+      await measure(p.mind, never);
+      expect(p.last()).toMatchObject({ kind: 'problem' });
+    }
+    expect(p.find(p.spanish).readings.map(({ value }) => value)).toEqual([3]);
+    expect(p.ask).not.toHaveBeenCalled();
+  } finally {
+    await p.cleanup();
+  }
+});
+
+it('asks before doing something, does it after approval, and loses trust if his code changes', async () => {
+  const p = await profile();
+  try {
+    const move = { kind: 'do', command: 'open -a Notes' };
+    await p.next({ branch: p.spanish, why: 'Open your Spanish notes', move });
+    expect(p.mind.act).not.toHaveBeenCalled();
+    const [ask] = p.mind.trust.asks();
+    expect(p.mind.send.mock.calls[0][0]).toBe(`I'd like to do this: Open your Spanish notes\n\nopen -a Notes\n\n/approve ${ask.id}\n/deny ${ask.id}`);
+    expect(p.find(p.spanish).waitUntil).toBe('owner');
+
+    // Only one thing waits for the owner at a time.
+    for (const other of [move, { kind: 'say', text: 'Hello?' }]) {
+      p.log.add({ kind: 'seen', source: 'test', app: 'x', title: 'Something new' });
+      await p.next({ branch: p.spanish, move: other });
+      expect(p.last()).toMatchObject({ kind: 'problem', what: expect.stringContaining("hasn't answered") });
+    }
+    expect(p.mind.send).toHaveBeenCalledTimes(1);
+
+    expect(answerAsk(p.mind, 'made-up', true)).toBeUndefined();
+    answerAsk(p.mind, ask.id, true);
+    expect(answerAsk(p.mind, ask.id, true)).toBeUndefined();
+    await think(p.mind, never);
+    expect(p.mind.act.mock.calls.map(([command]) => command)).toEqual(['open -a Notes']);
+    expect(p.last()).toMatchObject({ kind: 'ran', how: 'do', ok: true, output: 'done' });
+    expect(p.find(p.spanish).waitUntil).toBeUndefined();
+
+    await p.next({ branch: p.spanish, move });
+    answerAsk(p.mind, p.mind.trust.asks().find(({ status }) => status === 'waiting')!.id, false);
+    await p.next({ branch: p.spanish, move: { kind: 'look', command: 'ls' } });
+    expect(p.mind.act).toHaveBeenCalledTimes(1);
+
+    p.mind.trust.set('act');
+    await p.next({ branch: p.spanish, move });
+    expect(p.mind.act).toHaveBeenCalledTimes(2);
+    expect(openTrust(p.mind.directory, 'changed code').level()).toBe('ask');
+    expect(codeDigest()).toMatch(/^[a-f0-9]{64}$/);
+  } finally {
+    await p.cleanup();
+  }
+});
+
+it('stops thinking to answer the owner, and only changes the tree when their words support it', async () => {
+  const p = await profile();
+  try {
+    let stopped = false;
+    p.answers.push(() => new Promise((_resolve, reject) => {
+      const { signal } = { signal: p.ask.mock.calls.at(-1)![1] };
+      signal.addEventListener('abort', () => { stopped = true; reject(signal.reason); });
+      p.owner('I want to play piano. What are you doing?');
+    }));
+    expect(await think(p.mind, never)).toBe(true);
+    expect(stopped).toBe(true);
+
+    const add = { kind: 'add', parent: null, want: 'Play piano', quote: 'I want to play piano' };
+    await p.next({ change: add, move: { kind: 'look', command: 'ls' } }); // he can look before answering
+    expect(p.brief()).toMatchObject({ answerNow: false, ownerIsWaiting: [{ text: 'I want to play piano. What are you doing?' }] });
+    expect(p.tree.read().map(({ want }) => want)).toEqual(['Speak Spanish', 'Play piano']);
+    p.mind.send.mockRejectedValueOnce(new Error('Offline'));
+    p.answers.push({ move: { kind: 'say', text: 'Working on Spanish.' } });
+    await expect(think(p.mind, never)).rejects.toThrow('Offline');
+    await p.next({ move: { kind: 'say', text: 'Working on Spanish.' } }); // it wasn't sent, so he tries again
+    expect(p.last()).toMatchObject({ kind: 'said', by: 'rufus', answers: [expect.any(String)] });
+    await p.next({ branch: p.spanish, move: { kind: 'look', command: 'ls' } });
+    expect(p.brief().ownerIsWaiting).toEqual([]);
+
+    // Forwarded messages can't change what the owner wants.
+    p.owner('I want to play drums', { forwarded: true });
+    await p.next({ change: { ...add, want: 'Play drums', quote: 'I want to play drums' }, move: { kind: 'say', text: 'Got it.' } });
+    expect(p.tree.read()).toHaveLength(2);
+    expect(p.log.recent.some(event => event.kind === 'problem' && event.what.includes("didn't support"))).toBe(true);
+  } finally {
+    await p.cleanup();
+  }
+});
+
+it("waits when credits are low, but still answers the owner after looking once at most", async () => {
+  const p = await profile();
+  try {
+    const now = p.mind.now();
+    const limits = [{ name: '5 hours', used: 100, resetsAt: now + hour, minutes: 300 }];
+    const ask = vi.fn<(prompt: string) => Promise<Answer>>();
+    const ai = openAI(p.mind.directory, [{ name: 'limited', cost: 'shown', limits: async () => limits, ask }], p.log, p.mind.now);
+    const mind = { ...p.mind, ai };
+    const choose = (move: object) => ask.mockResolvedValueOnce({ text: JSON.stringify({ branch: null, why: 'x', move }) });
+    expect(await think(mind, never)).toBe(false);
+    expect(ask).not.toHaveBeenCalled();
+    p.owner('How am I doing?');
+    choose({ kind: 'look', command: 'ls' });
+    await think(mind, never);
+    p.forward(hour / 2);
+    choose({ kind: 'say', text: "I don't know yet." });
+    await think(mind, never);
+    expect(ask.mock.calls[1][0]).toContain('"answerNow":true');
+    expect(p.mind.send).toHaveBeenCalledWith("I don't know yet.", never);
+    expect(await think(mind, never)).toBe(false);
+  } finally {
+    await p.cleanup();
+  }
+});
+
+it('skips an out-of-date update, rejects moves that are not valid, and stops when there is nothing to do', async () => {
+  const p = await profile();
+  try {
+    p.owner('I want to speak Spanish with my neighbor');
+    const from = p.last().id;
+    await p.next({ move: { kind: 'say', text: 'Okay.' } });
+    p.answers.push(async () => {
+      p.tree.change(([branch]) => Object.assign(branch, { want: 'Speak Italian' }));
+      return { text: JSON.stringify({ branch: p.spanish, why: 'x', move: { kind: 'tree', plan: { found: [{ what: 'x', from }] } } }) };
+    });
+    await think(p.mind, never);
+    expect(p.last()).toMatchObject({ kind: 'problem', what: expect.stringContaining('out of date') });
+    expect(p.find(p.spanish).found).toEqual([]);
+
+    for (const move of [{ kind: 'dance' }, { kind: 'do' }, { kind: 'do', command: 'x'.repeat(4000) }, { kind: 'tree', plan: {} }, { kind: 'wait', until: '2020-01-01' }]) {
+      p.forward(2 * hour);
+      p.answers.push({ move });
+      await expect(think(p.mind, never)).rejects.toThrow("move wasn't valid");
+    }
+    p.forward(2 * hour);
+    await p.next({ branch: p.spanish, move: { kind: 'wait', until: '2027-01-01T00:00:00.000Z' } });
+    const calls = p.ask.mock.calls.length;
+    expect(await think(p.mind, never)).toBe(false);
+    expect(p.ask).toHaveBeenCalledTimes(calls);
+    // Something new can still matter.
+    p.log.add({ kind: 'screen', app: 'Browser', title: 'A video', from: new Date().toISOString(), seconds: 60 });
+    await p.next({ move: { kind: 'look', command: 'ls' } });
+    expect(p.brief()).toMatchObject({ onScreen: { app: 'Notes' } });
+    expect(p.brief().focus).toBeUndefined();
+  } finally {
+    await p.cleanup();
+  }
+});
+
+it("doesn't repeat something if he stopped while doing it", async () => {
+  const p = await profile();
+  try {
+    const ask = p.mind.trust.ask('send something', 'x', undefined, '');
+    p.mind.trust.answer(ask.id, true);
+    p.mind.trust.start(ask.id);
+    const controller = new AbortController();
+    p.answers.push(async () => { controller.abort(); throw new Error('Stopped'); });
+    await live(p.mind, controller.signal);
+    expect(p.mind.act).not.toHaveBeenCalled();
+    expect(p.log.recent.slice(0, 2)).toMatchObject([{ kind: 'problem', what: expect.stringContaining('check what happened') }, { kind: 'started' }]);
+  } finally {
+    await p.cleanup();
+  }
 });
 
 it('accepts authenticated observations and strips URL query and fragment', async () => {
@@ -32,9 +255,9 @@ it('accepts authenticated observations and strips URL query and fragment', async
     const url = `http://127.0.0.1:${intake.port}/observation`;
     const body = JSON.stringify({ app: 'Android', title: 'Calendar', url: 'https://example.test/events?secret=x#fragment' });
     expect((await fetch(url, { method: 'POST', body })).status).toBe(401);
-    expect(await intake.observe()).toBeNull();
+    expect((await intake.poll(undefined)).observations).toEqual([]);
     expect((await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body })).status).toBe(202);
-    expect(await intake.observe()).toMatchObject({ app: 'Android', title: 'Calendar', url: 'https://example.test/events' });
+    expect((await intake.poll(undefined)).observations).toMatchObject([{ app: 'Android', title: 'Calendar', url: 'https://example.test/events' }]);
   } finally {
     intake.close();
   }

@@ -16,9 +16,6 @@ export interface Config {
   intakeTokenFile?: string;
   browsers: string[];
   files: string[];
-  includeFileNames?: boolean;
-  includeFileContents?: boolean;
-  includeBrowserDetails?: boolean;
   telegramSettings?: string;
   beeperChats: string[];
   beeperTokenFile?: string;
@@ -53,9 +50,8 @@ export function configuredSources(config: Config) {
   if (config.beeperChats.length && !token) throw new Error('Beeper needs BEEPER_ACCESS_TOKEN or a token file.');
   return createSources({
     fileRoots: config.files,
-    includeFileNames: config.includeFileNames,
-    includeFileContents: config.includeFileContents,
-    includeBrowserDetails: config.includeBrowserDetails,
+    // It's Rufus's computer, so he sees all the details.
+    includeFileNames: true, includeFileContents: true, includeBrowserDetails: true,
     ardia: config.browsers.includes('ardia') ? {} : undefined,
     yabHistory: config.browsers.includes('yab') ? join(homedir(), 'Library', 'Application Support', 'Yab', 'history.json') : undefined,
     beeper: config.beeperChats.length && token ? { token, chatIds: config.beeperChats } : undefined,
