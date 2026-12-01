@@ -1,4 +1,5 @@
 import { codexModel } from './codex-model.ts';
+import { claudeModel, commandModel, firstWorking } from './command-model.ts';
 export interface Model {
   think(brief: unknown, signal: AbortSignal): Promise<unknown>
 }
@@ -26,6 +27,10 @@ function readOutput(parts: unknown[]): unknown {
   } catch {
     throw new Error('Model did not return valid JSON')
   }
+  return checkOutput(result)
+}
+
+function checkOutput(result: unknown): unknown {
   if (
     result === null || typeof result !== 'object' || Array.isArray(result)
     || !fieldNames.every((name) => Object.hasOwn(result, name))
@@ -124,10 +129,24 @@ function responseParts(provider: Provider, response: ApiResponse): unknown[] {
   throw new Error(`${provider} did not complete the response`)
 }
 
-export function createModel(provider: string): Model {
+/** Check answers from every provider the same way. */
+function checked(model: Model): Model {
+  return { think: async (brief, signal) => checkOutput(await model.think(brief, signal)) }
+}
+
+/** Use one provider, or list several separated by commas to try them in that order. */
+export function createModel(providers: string): Model {
+  const models = providers.split(',').map((provider) => createOne(provider.trim()))
+  return models.length === 1 ? models[0] : firstWorking(models)
+}
+
+function createOne(provider: string): Model {
+  if (provider.startsWith('command:/')) return checked(commandModel(instructions, provider.slice('command:'.length)))
   switch (provider) {
     case 'codex-cli':
-      return codexModel(instructions)
+      return checked(codexModel(instructions))
+    case 'claude-cli':
+      return checked(claudeModel(instructions))
     case 'fake':
       return {
         async think(_brief, signal) {
@@ -174,6 +193,6 @@ export function createModel(provider: string): Model {
         },
       }
     default:
-      throw new Error('Unknown Jarvis model provider. Expected fake, claude, codex, codex-cli, or gemini')
+      throw new Error('Unknown Jarvis model provider. Expected codex-cli, claude-cli, codex, claude, gemini, command:/full/path, or fake')
   }
 }

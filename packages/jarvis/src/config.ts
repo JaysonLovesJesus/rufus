@@ -9,6 +9,8 @@ export interface Config {
   version: 1;
   provider: string;
   codexBin?: string;
+  /** The Claude account folder for claude-cli. */
+  claudeDir?: string;
   desktop: boolean;
   intakePort?: number;
   intakeTokenFile?: string;

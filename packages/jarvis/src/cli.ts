@@ -9,13 +9,14 @@ import { readGuess, type Guess } from './mind.ts';
 import { addBranch, addReading, changeBranch, openTree, removeBranch, showTree } from './tree.ts';
 import { growTree, measureTree } from './grow.ts';
 import { openState } from './state.ts';
-import { captureMac, observeMac, parseObservation } from './macos.ts';
+import { captureMac, lookForTime, observeMac, parseObservation } from './macos.ts';
+import { trackTime } from './time.ts';
 import { createModel } from './providers.ts';
 import { watch } from './watch.ts';
 import { openIntake } from './intake.ts';
 import { setTrust } from './trust.ts';
 import { correct, dispatchDecision, thinkOnce } from './loop.ts';
-import { initialConfig, loadConfig, saveConfig, canonicalFileRoots, configuredSources, configuredTelegram } from './config.ts';
+import { initialConfig, loadConfig, saveConfig, canonicalFileRoots, configuredSources, configuredTelegram, type Config } from './config.ts';
 import { startService, stopService, serviceStatus } from './service.ts';
 import { recentBeeperChatIds } from './sources.ts';
 import { connectedObserver } from './connect.ts';
@@ -56,7 +57,9 @@ Capabilities
 Options
   --approve                      Approve an action with ask trust
   --state <directory>            Defaults to ~/Library/Application Support/Rufus/v4
-  --provider <name>              codex-cli (setup default), fake, codex, claude, gemini
+  --provider <names>             AI to use, in order: codex-cli, claude-cli, codex, claude, gemini or command:/full/path
+                                 Example: codex-cli,claude-cli
+  --claude-dir <directory>       Claude account folder for claude-cli
   --codex-bin <path>              Existing Codex executable for subscription login
   --browser <yab|ardia>          Connect browser history, repeatable
   --files <directory>            Connect a file directory, repeatable
@@ -75,12 +78,17 @@ Options
   --intake-token-file <path>     Read the phone token from a private file
 `;
 
+function useAccounts({ codexBin, claudeDir }: Config) {
+  if (codexBin) process.env.JARVIS_CODEX_BIN = codexBin;
+  if (claudeDir) process.env.JARVIS_CLAUDE_DIR = claudeDir;
+}
+
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
       state: { type: 'string' }, provider: { type: 'string' },
-      'codex-bin': { type: 'string' }, browser: { type: 'string', multiple: true },
+      'codex-bin': { type: 'string' }, 'claude-dir': { type: 'string' }, browser: { type: 'string', multiple: true },
       files: { type: 'string', multiple: true }, 'file-names': { type: 'boolean' }, 'file-contents': { type: 'boolean' }, 'browser-details': { type: 'boolean' }, 'telegram-settings': { type: 'string' },
       'beeper-chat': { type: 'string', multiple: true }, 'beeper-recent': { type: 'string' }, 'beeper-token-file': { type: 'string' },
       'no-desktop': { type: 'boolean' },
@@ -126,6 +134,7 @@ async function main() {
         ...existing,
         provider: values.provider ?? existing.provider,
         codexBin: values['codex-bin'] ? resolve(values['codex-bin']) : existing.codexBin,
+        claudeDir: values['claude-dir'] ? resolve(values['claude-dir']) : existing.claudeDir,
         intakePort: values['intake-port'] === undefined ? existing.intakePort : Number(values['intake-port']),
         intakeTokenFile: values['intake-token-file'] ? resolve(values['intake-token-file']) : existing.intakeTokenFile,
         desktop: values['no-desktop'] ? false : existing.desktop,
@@ -214,7 +223,7 @@ async function main() {
     case 'watch': {
       if (args.length) throw new Error('Watch takes options only.');
       const config = command === 'run' ? loadConfig(directory) : undefined;
-      if (config?.codexBin) process.env.JARVIS_CODEX_BIN = config.codexBin;
+      if (config) useAccounts(config);
       const model = createModel(values.provider ?? config?.provider ?? 'fake');
       const port = values['intake-port'] === undefined ? config?.intakePort : Number(values['intake-port']);
       if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535 || (!config && values.screenshots))) {
@@ -232,6 +241,8 @@ async function main() {
       if (intake) console.log(`Listening on 127.0.0.1:${intake.port}.`);
       const controller = new AbortController();
       const stop = () => controller.abort();
+      const stopTime = config?.desktop
+        ? trackTime({ directory, look: lookForTime, signal: controller.signal, onError: message => console.error(message) }) : undefined;
       let work: Promise<unknown> | undefined;
       let nextNightlyCheck = 0;
       let nextMeasureCheck = 0;
@@ -279,6 +290,7 @@ async function main() {
       } finally {
         clearInterval(workers);
         stop();
+        stopTime?.();
         await work;
         intake?.close();
         process.off('SIGINT', stop);
@@ -342,7 +354,7 @@ async function main() {
       const times = args.length ? Number(args[0]) : 1;
       if (args.length > 1 || !Number.isInteger(times) || times < 1 || times > 10) throw new Error('Choose a number from 1 to 10.');
       const config = loadConfig(directory);
-      if (config.codexBin) process.env.JARVIS_CODEX_BIN = config.codexBin;
+      useAccounts(config);
       const model = createModel(values.provider ?? config.provider);
       for (let index = 0; index < times; index++) {
         if (!await growTree({ state, think: model.think, signal: AbortSignal.timeout(180_000), quietMs: 0 })) break;

@@ -3,15 +3,14 @@ import { createContext, runInContext } from 'node:vm';
 
 let input = '';
 for await (const chunk of process.stdin) input += chunk;
-const { code, seen, now } = JSON.parse(input);
+const { code, data } = JSON.parse(input);
 // Only text goes in, so the code can't use an object to reach anything outside.
 const context = createContext(Object.create(null), { codeGeneration: { strings: false, wasm: false } });
-const data = JSON.stringify(JSON.stringify({ seen, now }));
+const text = JSON.stringify(JSON.stringify(data));
 const value = runInContext(`"use strict";
 ${code}
 ;(() => {
-  const { seen, now } = JSON.parse(${data});
-  const value = measure(seen, now);
+  const value = measure(JSON.parse(${text}));
   return typeof value === 'number' ? value : null;
 })()`, context, { timeout: 2000 });
 if (typeof value === 'number' && Number.isFinite(value)) process.stdout.write(String(value));

@@ -8,7 +8,7 @@ const topics = [
   [/priorit|decid|think|mind/i, ['mind.ts', 'loop.ts']],
   [/action|trust|approv|browser/i, ['hands.ts', 'trust.ts', 'loop.ts']],
   [/telegram|connect|source|file|beeper|location/i, ['connect.ts', 'config.ts', 'intake.ts']],
-  [/model|codex|prompt/i, ['providers.ts', 'codex-model.ts', 'mind.ts']],
+  [/model|codex|prompt/i, ['providers.ts', 'codex-model.ts', 'command-model.ts']],
 ] as const;
 
 export function inspectSelf(question: string) {

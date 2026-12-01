@@ -12,13 +12,18 @@ const seen = [
   { at: '2026-01-02T09:00:00.000Z', app: 'Music', title: 'A song' },
 ];
 const now = '2026-01-03T00:00:00.000Z';
-const run = (body: string) => runMeasure(`function measure(seen, now) { ${body} }`, seen, now);
+const time = [
+  { hour: '2026-01-02T08:00:00.000Z', app: 'Browser', site: 'example.com', minutes: 20 },
+  { hour: '2026-01-02T09:00:00.000Z', app: 'Browser', site: 'example.com', minutes: 10.5 },
+];
+const run = (body: string) => runMeasure(`function measure({ seen, time, now }) { ${body} }`, { seen, time }, now);
 const canLockDown = process.allowedNodeEnvironmentFlags.has('--allow-net');
 
 describe.runIf(canLockDown)('measurement code', () => {
   it('returns a real number from what Rufus has seen', async () => {
     expect(await run("return new Set(seen.filter(s => s.app === 'Notes').map(s => s.at.slice(0, 10))).size;")).toBe(2);
     expect(await run('return (Date.parse(now) - Date.parse(seen[0].at)) / 3600000;')).toBe(40);
+    expect(await run("return time.filter(t => t.site === 'example.com').reduce((sum, t) => sum + t.minutes, 0);")).toBe(30.5);
     expect(await run('return 0;')).toBe(0);
     expect(await run('return -1.5;')).toBe(-1.5);
   });
@@ -27,7 +32,7 @@ describe.runIf(canLockDown)('measurement code', () => {
     for (const body of ['return null;', "return '5';", 'return NaN;', 'return Infinity;', 'throw new Error();', 'return {};', 'while (true) {}']) {
       expect(await run(body), body).toBeUndefined();
     }
-    expect(await runMeasure('this is not code', seen, now)).toBeUndefined();
+    expect(await runMeasure('this is not code', { seen, time }, now)).toBeUndefined();
   }, 20_000);
 
   it("can't reach anything outside, even if the code gets past the first layer", async () => {
@@ -84,7 +89,7 @@ it("doesn't run code if Node can't block the internet", () => {
   const file = join(import.meta.dirname, 'measure.ts');
   const script = `Object.defineProperty(process, 'allowedNodeEnvironmentFlags', { value: new Set() });
     const { runMeasure } = await import(${JSON.stringify(file)});
-    console.log(await runMeasure('function measure() { return 1 }', [], ''));`;
+    console.log(await runMeasure('function measure() { return 1 }', { seen: [], time: [] }, ''));`;
   const { stdout } = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', script], { encoding: 'utf8' });
   expect(stdout.trim()).toBe('undefined');
 });

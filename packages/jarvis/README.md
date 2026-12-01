@@ -27,7 +27,24 @@ On macOS, `start` installs a copy of the current runtime as a login service and 
 
 A model receives the relevant observation, the matching part of the tree, and up to three relevant past decisions or corrections. Browser-history observations contain origins. Set `--browser-details` for titles and paths, `--file-names` for basenames, or `--file-contents` for bounded excerpts from selected text files. Beeper observations contain activity metadata. Telegram observations can contain owner message text. Desktop observations depend on macOS permissions. Use foreground `run --screenshots` to include main-display captures. Images are temporary and excluded from the journal.
 
-The setup default is `codex-cli`, which uses the local Codex login. The `codex`, `claude`, and `gemini` providers use the respective API with `JARVIS_<PROVIDER>_API_KEY` and optional `JARVIS_<PROVIDER>_MODEL`. The `fake` provider runs offline. Model requests are spaced by at least three minutes per profile and failures are retried at that cadence in the login service.
+### Choose your AI
+
+Rufus can use any of these. List more than one to try them in that order:
+
+```sh
+node packages/jarvis/src/cli.ts setup --provider codex-cli,claude-cli
+```
+
+| Provider | What it uses |
+| --- | --- |
+| `codex-cli` (default) | Your ChatGPT subscription, through Codex |
+| `claude-cli` | Your Claude subscription, through Claude Code. Use `--claude-dir <directory>` to choose an account. |
+| `codex`, `claude` or `gemini` | That company's API, with `JARVIS_<PROVIDER>_API_KEY` and an optional `JARVIS_<PROVIDER>_MODEL` |
+| `command:/full/path` | Any program that reads a prompt from standard input and prints the JSON answer, including AI on your computer |
+
+If one isn't working, Rufus tries the next and waits 10 minutes before going back to the first. Each provider he tries gets the same information. `claude-cli` and `command:` can't use screenshots. `fake` works offline for testing.
+
+Model requests are spaced by at least three minutes per profile and failures are retried at that cadence in the login service.
 
 ## Grow your tree
 
@@ -40,7 +57,12 @@ Choose directions with `want`. To break one down yourself, add its ID at the end
 
 When nothing has needed AI for 10 minutes, Rufus works on one branch, starting near the top. He can add branches, choose a way to measure it and remove his own branches. He can't change yours. If you've already broken a branch down, he measures it and grows the ones below. If he knows how to measure one of his own branches but can't get the number yet, he waits for a real reading before growing below it. He can have up to 100 branches. Use `grow [times]` to work on the tree now. Each time makes one AI request.
 
-Rufus can measure some things from the moments he's saved. These are samples and don't show how long anything took. AI writes the measurement code, which runs without access to files, the internet or other programs. It only gets the time, app, title and URL of those moments. It doesn't get your messages or location. This needs a version of Node that can block internet access, such as Node 26. Rufus measures everything he can about once a day. If he can't measure something himself, give him the number with `reading <id> <number>` or on Telegram. He only uses a goal number if it's in your words for that branch.
+Rufus can measure some things from:
+
+- **Moments he's saved:** their time, app, title and URL. These are samples and don't show how long anything took.
+- **Time on this Mac:** how long each app and website was in front. It doesn't count when the screen is locked or off, and it doesn't include your phone. It's saved in `time/`, without page titles or full addresses. The AI he uses sees the names of the top 30 apps and websites from the last week, and how long each was in front. `--no-desktop` turns this off.
+
+AI writes the measurement code, which runs without access to files, the internet or other programs. It only gets the information above. It doesn't get your messages or location. This needs a version of Node that can block internet access, such as Node 26. Rufus measures everything he can about once a day. If he can't measure something himself, give him the number with `reading <id> <number>` or on Telegram. He only uses a goal number if it's in your words for that branch.
 
 If a branch gets closer but the nearest measured one above it doesn't, Rufus looks at the one above again. He waits at least a week after last working on it.
 

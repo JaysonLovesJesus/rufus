@@ -1,4 +1,5 @@
 ObjC.import('AppKit');
+ObjC.import('CoreGraphics');
 function run() {
   const front = $.NSWorkspace.sharedWorkspace.frontmostApplication;
   const id = ObjC.unwrap(front.bundleIdentifier);
@@ -13,5 +14,9 @@ function run() {
       now.title = p.windows[0].name() || '';
     }
   } catch (e) {} // some apps don't have a window or a title
+  // Nobody can see the screen if it's locked or off.
+  const session = ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary())) || {};
+  now.away = !!session.CGSSessionScreenIsLocked || !session.kCGSSessionOnConsoleKey || !!$.CGDisplayIsAsleep($.CGMainDisplayID())
+    || id === 'com.apple.loginwindow' || id === 'com.apple.ScreenSaver.Engine';
   return JSON.stringify(now);
 }

@@ -16,7 +16,7 @@ export function readCapability(value: string): Capability {
 }
 
 export function handsDigest() {
-  const files = ['cli.ts', 'hands.ts', 'tree.ts', 'tree-chat.ts', 'grow.ts', 'measure.ts', 'measure-runner.mjs', 'nightly.ts', 'self.ts', 'loop.ts', 'mind.ts', 'providers.ts', 'trust.ts', 'watch.ts'];
+  const files = ['cli.ts', 'hands.ts', 'tree.ts', 'tree-chat.ts', 'grow.ts', 'measure.ts', 'measure-runner.mjs', 'time.ts', 'nightly.ts', 'self.ts', 'loop.ts', 'mind.ts', 'providers.ts', 'trust.ts', 'watch.ts'];
   return digestBehaviorCode(Object.fromEntries(files.map(file =>
     [file, readFileSync(join(import.meta.dirname, file), 'utf8')])));
 }

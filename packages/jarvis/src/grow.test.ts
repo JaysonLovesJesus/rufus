@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { applyPlan, growTree, measureTree, nextBranch, notHelping, readPlan, type Plan } from './grow.ts';
 import { openState } from './state.ts';
+import { openTime } from './time.ts';
 import { addBranch, addReading, changeBranch, isMet, openTree, removeBranch, showTree, type Branch, type Measure } from './tree.ts';
 
 const signal = new AbortController().signal;
@@ -210,11 +211,19 @@ it('waits for quiet, grows from what it sees, and skips a plan if the tree chang
     save('2', { ownerChat: true, detail: 'A private message' });
     save('3', { location: true, detail: 'A private place' });
     save('4', { forwarded: true, title: 'A forwarded message' });
+    const used = openTime(state.directory);
+    used.add({ app: 'Browser', site: 'example.com', away: false }, start - day);
+    used.add(undefined, start - day + 15_000);
+    used.save();
     state.update(() => ({ event: { kind: 'attempt', at: start - 5 * 60_000 }, value: true }));
     expect(await growTree(options)).toBeUndefined(); // something happened 5 minutes ago
     time = start + 6 * 60_000;
     expect(await growTree(options)).toMatchObject({ measured: true, added: [{ want: 'Speak out loud' }] });
-    expect(run).toHaveBeenCalledWith('code', [{ at: at(0), app: 'Notes', title: 'Verbs' }], new Date(time).toISOString());
+    expect(run).toHaveBeenCalledWith('code', {
+      seen: [{ at: at(0), app: 'Notes', title: 'Verbs' }],
+      time: [{ hour: at(-1), app: 'Browser', site: 'example.com', minutes: 0.25 }],
+    }, new Date(time).toISOString());
+    expect(think.mock.calls[0][0]).toMatchObject({ time: { since: at(-1), lastWeek: { 'example.com': 0 } } });
     expect(JSON.stringify(think.mock.calls[0][0])).not.toMatch(/private|forwarded message|AI guess/i);
     expect(tree.read()[0].readings).toEqual([{ at: new Date(time).toISOString(), value: 3 }]);
     expect(await growTree(options)).toBeUndefined(); // it isn't quiet yet

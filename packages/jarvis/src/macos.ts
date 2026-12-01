@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Observation } from './mind.ts';
+import type { Look } from './time.ts';
 
 const run = promisify(execFile);
 
@@ -23,12 +24,27 @@ export function parseObservation(value: unknown): Observation {
   return { app: record.app.slice(0, 200), title: record.title.slice(0, 500), url };
 }
 
-export async function observeMac(signal: AbortSignal): Promise<Observation> {
+async function lookAtMac(signal: AbortSignal): Promise<unknown> {
   if (process.platform !== 'darwin') throw new Error('Live observation requires macOS. Use replay elsewhere.');
   const { stdout } = await run('/usr/bin/osascript', ['-l', 'JavaScript', join(import.meta.dirname, 'look.js')], {
     signal, timeout: 5000,
   });
-  return parseObservation(JSON.parse(stdout));
+  return JSON.parse(stdout);
+}
+
+export async function observeMac(signal: AbortSignal): Promise<Observation> {
+  return parseObservation(await lookAtMac(signal));
+}
+
+/** Keep only what's needed to track time. */
+export function parseLook(value: unknown): Look {
+  const { app, url } = parseObservation(value);
+  const site = url && new URL(url).hostname.replace(/^www\./, '');
+  return { app, ...(site ? { site } : {}), away: (value as { away?: unknown }).away !== false };
+}
+
+export async function lookForTime(signal: AbortSignal): Promise<Look> {
+  return parseLook(await lookAtMac(signal));
 }
 
 export async function captureMac(signal: AbortSignal): Promise<NonNullable<Observation['screenshot']>> {
