@@ -256,8 +256,8 @@ export function openAI(directory: string, models: Model[], log: Log, now: () => 
         const started = now();
         let answer: Answer | undefined;
         try {
-          // If one AI gets stuck, stop it and try the next.
-          answer = await model.ask(prompt, AbortSignal.any([signal, AbortSignal.timeout(3 * 60_000)]));
+          // If one AI gets stuck, stop it and try the next. Writing a lot of code can take longer, but the owner shouldn't have to wait.
+          answer = await model.ask(prompt, AbortSignal.any([signal, AbortSignal.timeout((forOwner ? 3 : 10) * 60_000)]));
           if (answer.limits?.length) save(model, answer.limits);
           const value = read(answer.text);
           failures.delete(model);

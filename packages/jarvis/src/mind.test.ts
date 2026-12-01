@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import type { Says } from './code.ts';
 import { openIntake } from './intake.ts';
 import { openLog, type Happening } from './log.ts';
 import { answerAsk, handleReset, live, measure, think, type Mind } from './mind.ts';
@@ -25,13 +26,23 @@ async function profile() {
   });
   const tree = openTree(directory);
   const spanish = tree.change(branches => addBranch(branches, null, 'Speak Spanish', 'owner', 'I want to speak Spanish'))!.id;
+  /** Made-up code that already understands everything and holds up. */
+  const his: { says: Says } = { says: { answer: 'It works' } };
+  const code = {
+    folder: join(directory, 'mind'),
+    think: vi.fn<Mind['code']['think']>(async () => his.says), learn: vi.fn<Mind['code']['learn']>(async () => ({ result: { ok: true, output: 'changed' }, saved: undefined })),
+    check: vi.fn<Mind['code']['check']>(async () => ({ ok: true, output: 'it held up' })),
+    unsaved: vi.fn(async (): Promise<string | undefined> => undefined), version: vi.fn(async () => 'v1'),
+    show: vi.fn(async (contents: boolean) => contents ? '--- mind.ts\nhis code' : '--- mind.ts (8 characters)'),
+  };
+  tree.change(branches => Object.assign(branches[0], { checkedCode: 'v1' }));
   const mind = {
-    directory, log, now, trust: openTrust(directory, 'code'), ai: openAI(directory, [{ name: 'fake', cost: 'none' as const, ask }], log, now),
+    directory, log, now, code, trust: openTrust(directory, 'code'), ai: openAI(directory, [{ name: 'fake', cost: 'none' as const, ask }], log, now),
     look: vi.fn<Mind['look']>(async () => ({ ok: true, output: '3' })), act: vi.fn<Mind['act']>(async () => ({ ok: true, output: 'done' })),
     send: vi.fn(async (_text: string, _signal: AbortSignal) => {}), screen: () => ({ app: 'Notes', title: 'Verbs' }),
   } satisfies Mind;
   return {
-    mind, log, ask, tree, spanish, answers, forward: (ms: number) => { time += ms; },
+    mind, his, log, ask, tree, spanish, answers, forward: (ms: number) => { time += ms; },
     /** Set up what AI chooses, then think once. */
     async next(answer: object) { answers.push(answer); return think(mind, never); },
     owner: (text: string, extra = {}) => log.add({ kind: 'said', by: 'owner', text, ...extra }),
@@ -42,37 +53,111 @@ async function profile() {
   };
 }
 
-it('looks, uses what really happened to update the tree, then keeps going', async () => {
+it('looks, updates the tree, then keeps going', async () => {
   const p = await profile();
   try {
     expect(await p.next({ branch: p.spanish, move: { kind: 'look', command: 'ls notes' } })).toBe(true);
-    expect(p.brief().focus).toMatchObject({ id: p.spanish, next: expect.stringContaining('Understand this first') });
+    expect(p.brief().focus).toMatchObject({ id: p.spanish, next: expect.stringContaining('Get a real reading') });
     expect(p.mind.look).toHaveBeenCalledWith('ls notes', never);
     const looked = p.last();
     expect(looked).toMatchObject({ kind: 'ran', how: 'look', branch: p.spanish, ok: true, output: '3' });
 
-    const found = { what: 'There are 3 notes about talking with a neighbor', from: looked.id };
     await p.next({ branch: p.spanish, move: { kind: 'tree', plan: {
-      found: [found, { what: 'A guess', from: 'made-up' }],
       measure: { what: 'notes', unit: 'notes', better: 'higher', command: 'count', everyHours: 2 }, branches: [{ want: 'Understand people', why: 'x' }],
     } } });
     expect(p.brief().doneOnFocus.map((event: Happening) => event.kind)).toEqual(['thought', 'ran']);
-    expect(p.find(p.spanish)).toMatchObject({ found: [found], readings: [{ value: 3 }] });
+    expect(p.find(p.spanish)).toMatchObject({ readings: [{ value: 3 }] });
     expect(p.tree.read()[1]).toMatchObject({ want: 'Understand people', by: 'rufus' });
-    expect(p.last()).toMatchObject({ kind: 'tree', change: expect.stringContaining("didn't come from anything that happened") });
 
     // Next, he works on the new branch. Waiting means he comes back to it later.
     const until = '2026-01-02T00:00:00.000Z';
     await p.next({ branch: p.tree.read()[1].id, move: { kind: 'wait', until } });
     expect(p.brief().focus.want).toBe('Understand people');
     expect(p.tree.read()[1].waitUntil).toBe(until);
+  } finally {
+    await p.cleanup();
+  }
+});
 
-    // He can't use a failed look, his own words or a forwarded message as something real.
-    p.mind.look.mockResolvedValueOnce({ ok: false, output: 'No such file' });
-    await p.next({ branch: p.spanish, move: { kind: 'look', command: 'ls missing' } });
-    const notReal = [p.last().id, p.owner('A forwarded idea', { forwarded: true }).id, p.log.recent.find(({ kind }) => kind === 'thought')!.id];
-    await p.next({ branch: p.spanish, move: { kind: 'tree', plan: { found: notReal.map(from => ({ what: 'x', from })) } } });
-    expect(p.find(p.spanish).found).toEqual([]);
+it('learns with code, then only remembers his code, and tries to fool it before using it', async () => {
+  const p = await profile();
+  try {
+    p.tree.change(branches => { delete branches[0].checkedCode; return true; });
+    p.his.says = { understand: 'how they talk' };
+    await p.next({ branch: p.spanish, move: { kind: 'look', command: 'ls notes' } });
+    expect(p.mind.code.think.mock.calls[0][0]).toEqual({ about: 'Speak Spanish', why: ['I want to speak Spanish'] });
+    expect(p.brief()).toMatchObject({ focus: { next: expect.stringContaining("doesn't understand this yet") }, yourCode: { says: '{"understand":"how they talk"}', files: '--- mind.ts\nhis code' } });
+    const work = { branch: p.spanish, move: { kind: 'tree', plan: { branches: [{ want: 'Understand people', why: 'x' }] } } };
+    const did = p.log.add({ kind: 'ran', how: 'do', branch: p.spanish, command: 'send a message', ok: true, output: 'sent' });
+
+    // If the tests fail, nothing is saved, so he can still see what he looked at.
+    p.mind.code.learn.mockResolvedValueOnce({ result: { ok: true, output: 'changed' }, saved: { problem: 'A test failed.' } });
+    await p.next({ branch: p.spanish, why: 'Read how they talk', move: { kind: 'learn', command: 'edit' } });
+    expect(p.mind.code.learn).toHaveBeenLastCalledWith('edit', 'Read how they talk', p.mind.code.think.mock.calls[0][0], never);
+    p.mind.code.unsaved.mockResolvedValueOnce('A test failed.');
+    p.his.says = { answer: 'They talk on Sundays' };
+    p.mind.code.learn.mockResolvedValueOnce({ result: { ok: true, output: 'changed again' }, saved: { saved: 'abc1234' } });
+    await p.next({ branch: p.spanish, why: 'Read how they really talk', move: { kind: 'learn', command: 'fix' } });
+    expect(p.brief()).toMatchObject({ focus: { next: expect.stringContaining("isn't saved") }, yourCode: { unsaved: 'A test failed.' } });
+    expect(JSON.stringify(p.brief().doneOnFocus)).toContain('ls notes');
+    expect(p.last()).toMatchObject({ kind: 'learned', branch: p.spanish, commit: 'abc1234' });
+
+    // Writing code can take a long command, but he doesn't need to see all of it again.
+    await p.next({ branch: p.spanish, why: 'Read how they really talk', move: { kind: 'learn', command: 'x'.repeat(50_000) } });
+    expect(p.mind.code.learn.mock.calls.at(-1)![0]).toHaveLength(50_000);
+    await p.next({ branch: p.spanish, move: { kind: 'look', command: 'ls again' } });
+    expect(p.ask.mock.calls.at(-1)![0].length).toBeLessThan(40_000);
+    p.mind.code.learn.mockResolvedValueOnce({ result: { ok: true, output: 'changed' }, saved: { saved: 'abc1235' } });
+    await p.next({ branch: p.spanish, why: 'Read how they really talk', move: { kind: 'learn', command: 'fix' } });
+
+    // Once it's saved, what he looked at and thought before is gone. What he did stays.
+    p.mind.code.check.mockResolvedValueOnce({ ok: false, output: 'fooled' });
+    await p.next({ branch: p.spanish, move: { kind: 'check', command: 'try' } });
+    expect(p.brief().focus.next).toContain('try to fool it');
+    expect(p.brief().doneOnFocus.map((event: any) => event.command ?? event.why ?? event.what)).toEqual(['send a message', 'Read how they really talk', 'fix', 'Read how they really talk']);
+    expect(p.ask.mock.calls.at(-1)![0]).not.toContain('ls notes');
+    expect(p.find(p.spanish).checkedCode).toBeUndefined();
+
+    // He can't use it until it holds up. If it's fooled later or his code changes, he has to check it again.
+    await p.next({ branch: p.spanish, move: { kind: 'check', command: 'try again' } });
+    expect(p.find(p.spanish).checkedCode).toBe('v1');
+    p.mind.code.check.mockResolvedValueOnce({ ok: false, output: 'fooled' });
+    await p.next({ branch: p.spanish, move: { kind: 'check', command: 'an unusual case' } });
+    expect(p.brief()).toMatchObject({ yourCode: { files: '--- mind.ts (8 characters)' }, focus: { next: expect.stringContaining('Get a real reading') } });
+    expect(p.find(p.spanish).checkedCode).toBeUndefined();
+    await p.next(work);
+    expect(p.last()).toMatchObject({ kind: 'tree', change: expect.stringContaining('try to fool it') });
+    await p.next({ branch: p.spanish, move: { kind: 'check', command: 'try once more' } });
+    p.mind.code.version.mockResolvedValue('v2');
+    await p.next(work);
+    expect(p.tree.read()).toHaveLength(1);
+    await p.next({ branch: p.spanish, move: { kind: 'check', command: 'try the new version' } });
+    await p.next(work);
+    expect(p.tree.read()[1]).toMatchObject({ want: 'Understand people', by: 'rufus' });
+  } finally {
+    await p.cleanup();
+  }
+});
+
+it("answers the owner without waiting for his code, and doesn't call it broken when AI isn't working", async () => {
+  const p = await profile();
+  try {
+    p.owner('What do you know?');
+    await p.next({ move: { kind: 'say', text: "I don't know yet." } });
+    expect(p.mind.code.think).not.toHaveBeenCalled();
+    expect(p.brief().yourCode).toEqual({ files: '--- mind.ts\nhis code' });
+
+    p.mind.code.think.mockImplementation(async (_question, ask) => ({ answer: await ask('What does this mean?') }));
+    p.ask.mockRejectedValueOnce(new Error('AI failed'));
+    await expect(think(p.mind, never)).rejects.toThrow();
+    expect(p.log.recent.some(({ kind }) => kind === 'learned' || kind === 'problem')).toBe(false);
+
+    // A new message stops his code, too.
+    p.forward(2 * hour);
+    p.mind.code.think.mockImplementation((_question, _ask, signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))));
+    const thinking = think(p.mind, never);
+    setTimeout(() => p.owner('One more thing'), 50);
+    expect(await thinking).toBe(true);
   } finally {
     await p.cleanup();
   }
@@ -83,9 +168,7 @@ it('only gets what he needs for this branch, and more of the tree to answer the 
   try {
     p.tree.change(branches => {
       const piano = addBranch(branches, null, 'Play piano', 'owner', 'A reason only piano needs');
-      piano.need = 'Something only piano needs';
       const listen = addBranch(branches, p.spanish, 'Understand people', 'rufus', 'They need to understand each other');
-      branches[0].found = [{ what: 'They have a neighbor', from: 'x' }];
       for (const branch of [branches[0], piano]) branch.thoughtAt = '2026-01-01T00:00:00.000Z';
       return listen;
     });
@@ -94,9 +177,9 @@ it('only gets what he needs for this branch, and more of the tree to answer the 
     const problem = p.log.add({ kind: 'problem', branch: piano, what: 'A problem that might matter' });
     await p.next({ move: { kind: 'look', command: 'ls' } });
     const [prompt] = p.ask.mock.calls.at(-1)!;
-    expect(p.brief()).toMatchObject({ focus: { want: 'Understand people' }, above: [{ want: 'Speak Spanish', found: [{ what: 'They have a neighbor' }] }], doneLately: [{ id: problem.id }] });
-    expect(p.brief().tree).toBe(`${p.spanish} Speak Spanish (owner, not measured)\n  ${p.brief().focus.id} Understand people (rufus, not understood)\n${piano} Play piano (owner, not understood)`);
-    for (const extra of ['A reason only piano needs', 'Something only piano needs', 'piano output']) expect(prompt).not.toContain(extra);
+    expect(p.brief()).toMatchObject({ focus: { want: 'Understand people' }, above: [{ want: 'Speak Spanish' }], doneLately: [{ id: problem.id }] });
+    expect(p.brief().tree).toBe(`${p.spanish} Speak Spanish (owner, not measured)\n  ${p.brief().focus.id} Understand people (rufus, not measured)\n${piano} Play piano (owner, not measured)`);
+    for (const extra of ['A reason only piano needs', 'piano output']) expect(prompt).not.toContain(extra);
 
     // What changes least comes first, so it can be reused.
     p.forward(60_000);
@@ -106,7 +189,7 @@ it('only gets what he needs for this branch, and more of the tree to answer the 
 
     p.owner('How is piano going?');
     await p.next({ move: { kind: 'say', text: "I don't know yet." } });
-    expect(p.ask.mock.calls.at(-1)![0]).toContain('Something only piano needs');
+    expect(p.ask.mock.calls.at(-1)![0]).toContain('A reason only piano needs');
     expect(p.ask.mock.calls.at(-1)![0]).toContain('piano output');
   } finally {
     await p.cleanup();
@@ -312,15 +395,14 @@ it('skips an out-of-date update, rejects moves that are not valid, and stops whe
   const p = await profile();
   try {
     p.owner('I want to speak Spanish with my neighbor');
-    const from = p.last().id;
     await p.next({ move: { kind: 'say', text: 'Okay.' } });
     p.answers.push(async () => {
       p.tree.change(([branch]) => Object.assign(branch, { want: 'Speak Italian' }));
-      return { text: JSON.stringify({ branch: p.spanish, why: 'x', move: { kind: 'tree', plan: { found: [{ what: 'x', from }] } } }) };
+      return { text: JSON.stringify({ branch: p.spanish, why: 'x', move: { kind: 'tree', plan: { branches: [{ want: 'Understand people', why: 'x' }] } } }) };
     });
     await think(p.mind, never);
     expect(p.last()).toMatchObject({ kind: 'problem', what: expect.stringContaining('out of date') });
-    expect(p.find(p.spanish).found).toEqual([]);
+    expect(p.tree.read()).toHaveLength(1);
 
     for (const move of [{ kind: 'dance' }, { kind: 'do' }, { kind: 'do', command: 'x'.repeat(4000) }, { kind: 'tree', plan: {} }, { kind: 'wait', until: '2020-01-01' }]) {
       p.forward(2 * hour);

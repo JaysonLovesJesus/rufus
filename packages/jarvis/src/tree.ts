@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { openStore } from './store.ts';
 
 /** A way to check something real. */
@@ -19,12 +21,6 @@ export interface Reading {
   value: number;
 }
 
-/** Something real that Rufus found, and the event it came from. */
-export interface Found {
-  what: string;
-  from: string;
-}
-
 /** Something the owner wants, or something that helps with the branch above it. */
 export interface Branch {
   id: string;
@@ -35,12 +31,11 @@ export interface Branch {
   by: 'owner' | 'rufus';
   /** What the owner said, or Rufus's guess about how this helps the branch above. */
   why: string;
-  found: Found[];
   measure?: Measure;
   readings: Reading[];
   checkedAt?: string;
-  /** What's in the way. It's something to get past, not a reason to stop. */
-  need?: string;
+  /** The version of his code that held up the last time he tried to fool it. */
+  checkedCode?: string;
   thoughtAt?: string;
   /** When to come back to this, or 'owner' if it needs the owner first. */
   waitUntil?: string;
@@ -50,16 +45,22 @@ export interface Branch {
 
 /** What the owner wants now. The log shows what happened. */
 export function openTree(directory: string) {
-  const store = openStore<Branch[]>(directory, 'tree', () => []);
-  const fill = (tree: Branch[]) => {
-    for (const branch of tree) branch.found ??= [];
-    return tree;
-  };
-  return {
-    read: () => fill(store.read()),
-    /** Return undefined to leave the tree alone. */
-    change: <R>(edit: (tree: Branch[]) => R | undefined) => store.change(tree => edit(fill(tree))),
-  };
+  // Return undefined from change to leave the tree alone.
+  return openStore<Branch[]>(directory, 'tree', () => []);
+}
+
+/** His code is his memory now. Keep the notes he used to put in the tree, but he can't use them. */
+export function moveOldNotes(directory: string) {
+  openTree(directory).change(tree => {
+    const old = (tree as (Branch & { found?: unknown; need?: unknown })[]).filter(branch => branch.found !== undefined || branch.need !== undefined);
+    if (!old.length) return;
+    appendFileSync(join(directory, 'old-notes.jsonl'), old.map(({ id, want, found, need }) => JSON.stringify({ id, want, found, need }) + '\n').join(''), { mode: 0o600 });
+    for (const branch of old) {
+      delete branch.found;
+      delete branch.need;
+    }
+    return true;
+  });
 }
 
 export const childrenOf = (tree: Branch[], id: string | null) => tree.filter(branch => branch.parent === id);
@@ -90,21 +91,21 @@ export function addBranch(tree: Branch[], parent: string | null, want: string, b
     if (by === 'rufus') throw new Error('That branch is already there.');
     return Object.assign(same, { by, why }); // the owner wants it too, so it's theirs now
   }
-  const branch: Branch = { id: randomUUID().slice(0, 8), parent, want: want.trim(), by, why, found: [], readings: [] };
+  const branch: Branch = { id: randomUUID().slice(0, 8), parent, want: want.trim(), by, why, readings: [] };
   tree.push(branch);
   return branch;
 }
 
-/** The owner changed what they want. What Rufus knew may not fit, and neither may anything below it. */
+/** The owner changed what they want. His code and measurement may not fit, and neither may anything below it. */
 export function changeBranch(tree: Branch[], id: string, want: string, why: string): Branch {
   const branch = find(tree, id);
   if (!want.trim()) throw new Error('Say what you want.');
-  Object.assign(branch, { want: want.trim(), why, by: 'owner', found: [], readings: [] });
+  Object.assign(branch, { want: want.trim(), why, by: 'owner', readings: [] });
   delete branch.measure;
-  delete branch.need;
   for (const changed of [branch, ...under(tree, id)]) {
     changed.lookAgain = true;
     delete changed.waitUntil;
+    delete changed.checkedCode;
   }
   return branch;
 }
@@ -123,7 +124,6 @@ export function addReading(tree: Branch[], id: string, reading: Reading): Branch
   // Something changed, so it's worth thinking about again.
   if (branch.readings.at(-1)?.value !== reading.value) delete branch.waitUntil;
   branch.readings.push(reading);
-  delete branch.need;
   return branch;
 }
 
@@ -149,14 +149,25 @@ export function notHelping(tree: Branch[]): { branch: Branch; above: Branch }[] 
   });
 }
 
+/** Whether his code understands a branch. Only 'yes' is enough to measure it or break it down. */
+export type Known = 'broken' | 'unsaved' | 'no' | 'unchecked' | 'yes';
+
+/** What to do about his code first. */
+const codeSteps: Record<Exclude<Known, 'yes'>, string> = {
+  broken: "Your code doesn't run. Use learn to fix it.",
+  unsaved: "Some of your code isn't saved, because it's untested or something failed. Use learn to fix it.",
+  no: "Your code doesn't understand this yet. Find out what's real and what the owner means, then use learn to put what you understand in code.",
+  unchecked: "Your code answers this, but it might be wrong. Use check to try to fool it. Copy what it reads to $TMPDIR, change how the copy really works, and run your code on the copy. Change what makes each answer true, not just the text your code looks for, and include unusual cases. Make a change that shouldn't matter, too. Before you run it, work out the right answer from what's real, not from what your code says. Your code should give that answer or call understand(). If it's fooled, it's a note or it's wrong, so use learn to fix it or remove it. Keep the useful checks as tests.",
+};
+
 /** What this branch needs next. */
-export function nextFor(tree: Branch[], branch: Branch): string {
-  const { found, readings } = branch;
-  if (branch.lookAgain) return 'What the owner wants changed here or above. Find out what still fits.';
+export function nextFor(tree: Branch[], branch: Branch, known: Known): string {
+  const changed = branch.lookAgain ? 'The owner changed something here or above, so find out what still fits.' : '';
+  if (known !== 'yes') return [changed, codeSteps[known]].filter(Boolean).join(' ');
+  if (changed) return changed;
   const stuck = notHelping(tree).filter(({ above }) => above.id === branch.id);
   if (stuck.length) return `These got closer, but this didn't: ${stuck.map(item => item.branch.want).join('; ')}. Find out why. It may just be too soon.`;
-  if (!found.length) return "Understand this first. Find out what's real and what the owner means.";
-  if (!readings.length) return branch.need ? `Get past this: ${branch.need}` : 'Get a real reading, or break this down if it can\'t be measured directly.';
+  if (!branch.readings.length) return "Get a real reading, or break this down if it can't be measured directly. If something's in the way, get past it.";
   return 'Close the gap. Try something, then check whether it really helped.';
 }
 
@@ -170,11 +181,9 @@ export function chooseBranch(tree: Branch[], now: number): Branch | undefined {
 }
 
 export interface Plan {
-  found?: Found[];
   branches: { want: string; why: string }[];
   remove: string[];
   measure?: Measure;
-  need?: string;
 }
 
 const short = (value: unknown, max: number) =>
@@ -197,26 +206,15 @@ export function readPlan(value: unknown): Plan {
     ...(command ? { command, everyHours: typeof raw.everyHours === 'number' && raw.everyHours >= 1 ? raw.everyHours : 24 } : {}),
   } : undefined;
   return {
-    found: Array.isArray(plan.found) ? pairs(plan.found, 'what', 'from').map(([what, from]) => ({ what, from })) : undefined,
     branches: pairs(list(plan.branches), 'want', 'why').map(([want, why]) => ({ want, why })),
-    remove: list(plan.remove).filter((id): id is string => typeof id === 'string'), measure, need: short(plan.need, 300),
+    remove: list(plan.remove).filter((id): id is string => typeof id === 'string'), measure,
   };
 }
 
-/**
- * Update the tree after thinking about one branch. value is what the measurement command printed.
- * isReal checks that something Rufus found came from something that really happened.
- */
-export function applyPlan(tree: Branch[], id: string, plan: Plan, at: string, isReal: (from: string) => boolean, value?: number) {
+/** Update the tree after thinking about one branch. value is what the measurement command printed. */
+export function applyPlan(tree: Branch[], id: string, plan: Plan, at: string, known: Known, value?: number) {
   const branch = find(tree, id);
   const added: string[] = [], removed: string[] = [], skipped: string[] = [];
-
-  // This replaces the old list, so anything that isn't true anymore can be taken out.
-  if (plan.found) {
-    const before = branch.found;
-    branch.found = plan.found.filter(({ what, from }) => isReal(from) || before.some(old => old.what === what && old.from === from));
-    if (branch.found.length < plan.found.length) skipped.push("Some of what you found didn't come from anything that happened.");
-  }
 
   // Rufus can only remove his own branches, and only below this one.
   for (const unwanted of plan.remove) {
@@ -225,8 +223,8 @@ export function applyPlan(tree: Branch[], id: string, plan: Plan, at: string, is
     else skipped.push(`You can't remove ${unwanted}.`);
   }
 
-  const understood = branch.found.length > 0;
-  if (!understood && (plan.measure || plan.branches.length)) skipped.push('Find something real about this before measuring it or breaking it down.');
+  const understood = known === 'yes';
+  if (!understood && (plan.measure || plan.branches.length)) skipped.push(`You can't measure this or break it down yet. ${codeSteps[known]}`);
 
   // Keep a measurement that works, unless the owner changed what they want. A new command has to print a real number.
   let measured: number | undefined;
@@ -259,11 +257,9 @@ export function applyPlan(tree: Branch[], id: string, plan: Plan, at: string, is
     }
   }
 
-  if (branch.readings.length) delete branch.need;
-  else if (plan.need) branch.need = plan.need;
   if (understood) delete branch.lookAgain;
   branch.thoughtAt = at;
-  return { want: branch.want, found: branch.found.length, added, removed, measured, need: branch.need, skipped };
+  return { want: branch.want, added, removed, measured, skipped };
 }
 
 /** Change the tree only if the owner's own words support it. */
@@ -281,17 +277,17 @@ export function applyOwnerChange(tree: Branch[], messages: string[], change: unk
   }
 }
 
-export function nowFor({ measure, readings, need }: Branch): string {
+export function nowFor({ measure, readings }: Branch): string {
   const reading = readings.at(-1);
   if (measure && reading) return `${reading.value} ${measure.unit} (${measure.what})`;
-  return need ? `not measured yet. Working on: ${need}` : 'not measured yet';
+  return 'not measured yet';
 }
 
 /** A short outline of the whole tree. */
 export function outline(tree: Branch[], parent: string | null = null, depth = 0): string {
   return childrenOf(tree, parent).flatMap(branch => {
     const { measure, readings } = branch;
-    const status = isMet(branch) ? 'met' : readings.length ? `${readings.at(-1)!.value} ${measure?.unit}` : branch.found.length ? 'not measured' : 'not understood';
+    const status = isMet(branch) ? 'met' : readings.length ? `${readings.at(-1)!.value} ${measure?.unit}` : 'not measured';
     return [`${'  '.repeat(depth)}${branch.id} ${branch.want} (${branch.by}, ${status})`, outline(tree, branch.id, depth + 1)].filter(Boolean);
   }).join('\n');
 }
@@ -305,7 +301,6 @@ export function showTree(tree: Branch[], parent: string | null = null, depth = 0
       `${indent}${branch.want}${branch.by === 'rufus' ? ' (Rufus)' : ''}${isMet(branch) ? ' ✓' : ''}`,
       `${indent}  now:  ${nowFor(branch)}`,
       ...(goal ? [`${indent}  want: ${goal}`] : []),
-      ...branch.found.map(({ what }) => `${indent}  found: ${what}`),
       ...(branch.waitUntil ? [`${indent}  waiting ${branch.waitUntil === 'owner' ? 'for you' : 'until ' + branch.waitUntil}`] : []),
       `${indent}  id:   ${branch.id}`,
     ];

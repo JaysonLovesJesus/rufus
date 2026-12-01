@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { canonicalFileRoots, configuredSources, configuredTelegram, initialConfig, loadConfig, saveConfig, type Config } from './config.ts';
 import { openInputs } from './inputs.ts';
 import { openIntake } from './intake.ts';
+import { openCode } from './code.ts';
 import { act, look } from './laptop.ts';
 import { openLog } from './log.ts';
 import { lookAtScreen } from './macos.ts';
@@ -140,7 +141,8 @@ async function run(directory: string, config: Config) {
     : await openIntake(config.intakePort, config.intakeTokenFile ? readFileSync(config.intakeTokenFile, 'utf8').trim() : '');
   const trust = openTrust(directory);
   const ai = openAI(directory, createModels(config.provider, config), log, Date.now, trust.deniedResets);
-  const mind: Mind = { directory, log, ai, look, act, trust, ...(telegram ? { send: (text, signal) => telegram.sendMessage(text, signal) } : {}) };
+  const code = openCode(directory);
+  const mind: Mind = { directory, log, ai, code, look: (command, signal) => look(command, signal, { env: code.env }), act, trust, ...(telegram ? { send: (text, signal) => telegram.sendMessage(text, signal) } : {}) };
   const inputs = openInputs({
     directory, log, signal, telegram,
     look: config.desktop ? lookAtScreen : undefined,

@@ -18,13 +18,16 @@ const secrets = [
   '/([^/]*[-_.])?([Tt]okens?|TOKENS?|[Kk]eys?|KEYS?)(\\.(txt|json|ya?ml))?$', '/auth\\.json$', '\\.(pem|key|p8|p12|pfx|keychain|keychain-db|kdbx)$',
 ];
 
-/** What looking can't do: change files, use the internet, open or control apps, or affect other programs. */
-const profile = (scratch: string) => `(version 1)
+/**
+ * What the lockdown stops: changing files outside the folders listed, using the internet, opening or controlling apps,
+ * and affecting other programs. It also hides his old notes, because his code is his memory now.
+ */
+export const profile = (canChange: string[], except: string[] = []) => `(version 1)
 (allow default)
 (deny network*)
 (deny file-write*)
-(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper") (literal "/dev/tty") (subpath ${JSON.stringify(scratch)}))
-(deny appleevent-send)
+(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper") (literal "/dev/tty")${canChange.map(path => ` (subpath ${JSON.stringify(path)})`).join('')})
+${except.map(path => `(deny file-write* (subpath ${JSON.stringify(path)}))\n`).join('')}(deny appleevent-send)
 (deny lsopen)
 (deny mach-lookup)
 (deny mach-register)
@@ -32,7 +35,7 @@ const profile = (scratch: string) => `(version 1)
 (deny ipc-posix-shm-write*)
 (deny signal)
 (allow signal (target same-sandbox))
-${secrets.map(secret => `(deny file-read* (regex #"${secret}"))`).join('\n')}`;
+${[...secrets, '/old-notes\\.jsonl$'].map(secret => `(deny file-read* (regex #"${secret}"))`).join('\n')}`;
 
 /** Hide anything that still looks like a password, key or login. */
 export function hideSecrets(text: string): string {
@@ -45,14 +48,14 @@ export function hideSecrets(text: string): string {
 
 const maxOutput = 8000;
 
-async function run(file: string, args: string[], seconds: number, signal: AbortSignal, scratch?: string): Promise<Result> {
+async function run(file: string, args: string[], seconds: number, signal: AbortSignal, env: NodeJS.ProcessEnv = {}, cwd = homedir()): Promise<Result> {
   signal.throwIfAborted();
   return new Promise(resolve => {
     const path = `${join(homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`;
     // Don't give it Rufus's own environment, because that can have keys in it.
     const child = spawn(file, args, {
-      cwd: homedir(), detached: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { HOME: homedir(), USER: process.env.USER, PATH: path, LANG: 'en_US.UTF-8', ...(scratch ? { TMPDIR: scratch } : {}) },
+      cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { HOME: homedir(), USER: process.env.USER, PATH: path, LANG: 'en_US.UTF-8', ...env },
     });
     let output = '', stopped = '';
     const save = (chunk: string) => { if (output.length < maxOutput * 4) output += chunk; };
@@ -81,16 +84,27 @@ async function run(file: string, args: string[], seconds: number, signal: AbortS
   });
 }
 
-/** Look at anything on the Mac except secrets. It can't change anything or send anything out. */
-export const look: Run = async (command, signal) => {
+export interface Lockdown {
+  /** The folder to run in. */
+  folder?: string;
+  /** Let the command change that folder, but never its Git history. */
+  canChange?: boolean;
+  seconds?: number;
+  env?: NodeJS.ProcessEnv;
+}
+
+/** Look at anything on the Mac except secrets. It can't send anything out, and it can't change anything outside the folder it's given. */
+export async function look(command: string, signal: AbortSignal, { folder, canChange, seconds = 30, env }: Lockdown = {}): Promise<Result> {
   if (process.platform !== 'darwin') return { ok: false, output: 'Looking around only works on a Mac for now.' };
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'rufus-look-')));
   try {
-    return await run('/usr/bin/sandbox-exec', ['-p', profile(scratch), '/bin/zsh', '-fc', command], 30, signal, scratch);
+    const rules = profile([scratch, ...(folder && canChange ? [folder] : [])], folder && canChange ? [join(folder, '.git')] : []);
+    // zsh keeps temporary files somewhere else unless it's told not to.
+    return await run('/usr/bin/sandbox-exec', ['-p', rules, '/bin/zsh', '-fc', command], seconds, signal, { ...env, TMPDIR: scratch, TMPPREFIX: join(scratch, 'zsh') }, folder);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
-};
+}
 
 /** Do anything the owner could do on this Mac. Only call this after trust allows it. */
 export const act: Run = (command, signal) => run('/bin/zsh', ['-fc', command], 300, signal);

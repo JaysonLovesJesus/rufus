@@ -13,7 +13,9 @@ export type Happening =
     about?: string[] }
   | { kind: 'thought'; branch?: string; why: string; move: string; provider: string }
   /** The result of a command. It shows what happened, not whether it helped. */
-  | { kind: 'ran'; how: 'look' | 'do'; branch?: string; command: string; ok: boolean; output: string }
+  | { kind: 'ran'; how: 'look' | 'learn' | 'check' | 'do'; branch?: string; command: string; ok: boolean; output: string }
+  /** He changed his own code, its tests passed and it was saved. */
+  | { kind: 'learned'; branch?: string; what: string; commit: string }
   | { kind: 'tree'; branch?: string; change: string }
   | { kind: 'asked'; ask: string; branch?: string; command: string; why: string }
   | { kind: 'answered'; ask: string; branch?: string; approved: boolean; useBy?: string }
